@@ -3,6 +3,8 @@
 
 Sub-commands
   extract   cache frozen CLIP image features (train/test) and text prototypes   [GPU or CPU]
+  kshift    controlled measurement of the K shift (a novelty rule fitted with few known
+            classes and applied with more) and of the transductive fix     [cheap, CPU]
   splits    write splits.json: fixed held-out subclasses + per-seed main / LOSO splits
             (row numbers of train_data.csv). Every model in the project uses this file.
   baseline  zero-shot CLIP and a flat linear probe (M1, sklearn reference) on the cached
@@ -319,6 +321,44 @@ def apply_novelty(rule, z, params):
     return softmax_with_novel(z, *params) if rule == "bias" else apply_msp(z, *params)
 
 
+def shift_params(rule, params, delta):
+    """Move ONLY the novel option's score by +delta, leaving every known-class score alone.
+    For 'bias' that is b + delta; for 'msp' the known-class probability is sigmoid(a*m + c),
+    so lowering c by delta raises P(novel) by the same amount. The predicted novel rate is
+    monotone non-decreasing in delta under both rules, which is what match_prior relies on."""
+    if rule == "bias":
+        tau, b = params
+        return (tau, b + delta)
+    tau, a, c = params
+    return (tau, a, c - delta)
+
+
+def match_prior(rule, params, z, target_rate, bound=1e3, iters=100):
+    """Transductive calibration: pick the single scalar delta that makes the predicted novel
+    rate on an UNLABELLED set equal target_rate. Only the count of novel predictions is used,
+    never a label, so the test images themselves can be used (they are given to us).
+
+    This fixes a calibration error, not a discrimination one: the shift is the same for every
+    image, so the novelty ranking -- and therefore AUROC -- is untouched. It is worth doing
+    because the rule is fitted with K_fit known classes and applied with K_apply > K_fit (two
+    known superclasses under LOSO vs three at test time; 75 known subclasses vs 87), and a
+    novel image's top known-class score grows with K while a seen image's does not, so an
+    absolute bar calibrated at K_fit sits too low at K_apply. See cmd_kshift for the
+    controlled measurement of both the failure and this fix."""
+    K = z.shape[1]
+
+    def rate(d):
+        return float((apply_novelty(rule, z, shift_params(rule, params, d)).argmax(1) == K).mean())
+
+    lo, hi = -bound, bound
+    if rate(hi) < target_rate or rate(lo) > target_rate:
+        return hi if rate(hi) < target_rate else lo  # unreachable rate: go as far as we can
+    for _ in range(iters):
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if rate(mid) > target_rate else (mid, hi)
+    return (lo + hi) / 2
+
+
 def head_scores(method, Xtr, ytr, X, classes, text, scale, C):
     """Logits (N, len(classes)) for the given known classes."""
     if method == "zeroshot":
@@ -504,7 +544,8 @@ def evaluate(per_seed, test, known_sub, y_sup, parent, sup_prior, sub_prior, rul
     # Test: heads retrained on all training data; novelty params from the first seed.
     # Caveat: the subclass rule was fitted with fewer known subclasses (87 - 12) than at test time (87).
     par_r, par_s = fits[0]
-    return metrics, apply_novelty(rule, test["z_sup"], par_r), apply_novelty(rule, test["z_sub"], par_s)
+    return (metrics, apply_novelty(rule, test["z_sup"], par_r),
+            apply_novelty(rule, test["z_sub"], par_s), (par_r, par_s))
 
 
 SHOW = ["est_sup_acc", "est_sup_ce", "est_sub_acc", "est_sub_ce",
@@ -529,8 +570,8 @@ def cmd_baseline(a):
         for rule in a.rules:
             # 'bias' keeps the plain file names so earlier paths stay valid.
             tag = method if rule == "bias" else f"{method}_{rule}"
-            metrics, P_sup, P_sub = evaluate(per_seed, test, known_sub, y_sup, parent,
-                                             a.sup_prior, a.sub_prior, rule)
+            metrics, P_sup, P_sub, fit0 = evaluate(per_seed, test, known_sub, y_sup, parent,
+                                                   a.sup_prior, a.sub_prior, rule)
             df = pd.DataFrame(metrics)
             summary[tag] = {k: (float(df[k].mean()), float(df[k].std(ddof=0))) for k in SHOW if k in df}
             print(f"\n== {method} / novelty rule: {rule}  (fit priors sup={a.sup_prior}, "
@@ -539,17 +580,33 @@ def cmd_baseline(a):
             for k in SHOW:
                 if k in df:
                     print(f"  {k:20s} {df[k].mean():.4f} ± {df[k].std(ddof=0):.4f}")
-            ps, pc = decode(P_sup, P_sub, parent)
-            pd.DataFrame({"image": names, "superclass_index": ps, "subclass_index": pc}).to_csv(
-                os.path.join(a.out, f"test_pred_{tag}.csv"), index=False)
-            np.save(os.path.join(a.out, f"test_Psup_{tag}.npy"), P_sup)  # (N, 4) for the CE metric
-            np.save(os.path.join(a.out, f"test_Psub_{tag}.npy"), P_sub)  # (N, 88)
-            print(f"  test: predicted novel super {np.mean(ps == NOVEL_SUPER):.1%} (expected ~{TEST_PRIOR['sup']:.0%}), "
-                  f"novel sub {np.mean(pc == NOVEL_SUB):.1%} (expected ~{TEST_PRIOR['sub']:.0%})")
+            def dump(P_sup, P_sub, tag):
+                ps, pc = decode(P_sup, P_sub, parent)
+                pd.DataFrame({"image": names, "superclass_index": ps, "subclass_index": pc}).to_csv(
+                    os.path.join(a.out, f"test_pred_{tag}.csv"), index=False)
+                np.save(os.path.join(a.out, f"test_Psup_{tag}.npy"), P_sup)  # (N, 4) for the CE metric
+                np.save(os.path.join(a.out, f"test_Psub_{tag}.npy"), P_sub)  # (N, 88)
+                print(f"  {tag}: predicted novel super {np.mean(ps == NOVEL_SUPER):.1%} "
+                      f"(expected ~{TEST_PRIOR['sup']:.0%}), novel sub {np.mean(pc == NOVEL_SUB):.1%} "
+                      f"(expected ~{TEST_PRIOR['sub']:.0%})")
+
+            dump(P_sup, P_sub, tag)
+            if a.transductive:
+                # One scalar per level, chosen on the UNLABELLED test logits so that the
+                # predicted novel rate matches the prior. Written as a second submission:
+                # which one wins is a leaderboard question, so keep both.
+                par_r, par_s = fit0
+                d_r = match_prior(rule, par_r, test["z_sup"], TEST_PRIOR["sup"])
+                d_s = match_prior(rule, par_s, test["z_sub"], TEST_PRIOR["sub"])
+                print(f"  transductive shift: superclass {d_r:+.3f}, subclass {d_s:+.3f} "
+                      f"(novel score raised; ranking and AUROC unchanged)")
+                dump(apply_novelty(rule, test["z_sup"], shift_params(rule, par_r, d_r)),
+                     apply_novelty(rule, test["z_sub"], shift_params(rule, par_s, d_s)),
+                     f"{tag}_tr")
             if a.sweep:
                 rows = []
                 for p in np.round(np.arange(0.1, 0.91, 0.1), 2):
-                    m, _, _ = evaluate(per_seed, test, known_sub, y_sup, parent, p, p, rule)
+                    m, *_ = evaluate(per_seed, test, known_sub, y_sup, parent, p, p, rule)
                     d = pd.DataFrame(m)
                     rows.append({"fit_prior": p, **{k: float(d[k].mean()) for k in SHOW if k in d}})
                 sw = pd.DataFrame(rows)
@@ -560,9 +617,78 @@ def cmd_baseline(a):
     json.dump(summary, open(os.path.join(a.out, "val_metrics.json"), "w"), indent=1)
 
 
+# ----------------------------------------------------------------------------- kshift
+def cmd_kshift(a):
+    """Controlled measurement of the K shift and of the transductive fix.
+
+    The superclass rule is fitted under LOSO, where only K=2 superclasses are known, and
+    applied at test time where K=3 are; the subclass rule is fitted with 75 known subclasses
+    and applied with 87. We cannot label the test set, so we reproduce the same shift at the
+    subclass level, where K_fit and K_apply can be set freely and the truth is known: train a
+    head on K_fit known subclasses, fit (tau, b) there, then apply it to a validation set
+    scored against K_apply > K_fit known subclasses. Everything outside the selected classes
+    counts as novel. 'direct' transfers (tau, b) as is; 'transductive' keeps tau and moves
+    only the novel score so the predicted novel rate matches the true one.
+
+    The 12 fixed held-out subclasses have no training images at all, so the candidate pool is
+    the other 75; they still appear in validation and count as novel there.
+    """
+    train, _, _ = load_meta(a.data)
+    X, _, t_sub, _, meta, _ = load_feats(a.feats)
+    y_sub = train["subclass_index"].to_numpy()
+    sp = load_splits(a.splits)
+    d0 = sp["seeds"][list(sp["seeds"])[0]]
+    tr, va = d0["main"]["train"], d0["main"]["val"]
+    pool = np.array(sorted(set(range(N_SUB)) - set(sp["held_out_subclasses"])))
+    rng = np.random.default_rng(0)
+    rows = []
+    for K_fit, K_apply in [(15, 35), (15, 70), (35, 70), (55, 70), (35, 35), (70, 70)]:
+        acc = []
+        for _ in range(a.reps):
+            perm = rng.permutation(pool)
+            kf, ka = np.sort(perm[:K_fit]), np.sort(perm[:K_apply])
+
+            def prep(known, idx):
+                m = np.isin(y_sub[idx], known)
+                sel = np.isin(y_sub[tr], known)
+                z = head_scores("linear", X[tr][sel], y_sub[tr][sel], X[idx], list(known),
+                                t_sub, meta["logit_scale"], a.C)
+                return z, np.where(m, np.searchsorted(known, y_sub[idx]), len(known)), ~m
+
+            z_f, t_f, _ = prep(kf, tr)
+            z_a, t_a, nov_a = prep(ka, va)
+            par = fit_tau_b(z_f, t_f, a.fit_prior)
+            true_rate = float(nov_a.mean())
+            P_d = softmax_with_novel(z_a, *par)
+            P_t = softmax_with_novel(z_a, *shift_params("bias", par,
+                                                        match_prior("bias", par, z_a, true_rate)))
+            acc.append([true_rate, (P_d.argmax(1) == K_apply).mean(), _ce(P_d, t_a), _ce(P_t, t_a),
+                        (P_d.argmax(1) == t_a).mean(), (P_t.argmax(1) == t_a).mean()])
+        m = np.mean(acc, 0)
+        rows.append({"K_fit": K_fit, "K_apply": K_apply, "true_novel_rate": m[0],
+                     "direct_novel_rate": m[1], "ce_direct": m[2], "ce_transductive": m[3],
+                     "acc_direct": m[4], "acc_transductive": m[5],
+                     "ce_gain": (m[2] - m[3]) / m[2]})
+    df = pd.DataFrame(rows)
+    os.makedirs(a.out, exist_ok=True)
+    df.to_csv(os.path.join(a.out, "kshift.csv"), index=False)
+    print("Fitted with K_fit known classes, applied with K_apply. The last two rows are the "
+          "controls where K does not change.")
+    print(df.round(3).to_string(index=False))
+    print(f"\nwrote {os.path.join(a.out, 'kshift.csv')}")
+
+
 def main():
     p = argparse.ArgumentParser()
     sp = p.add_subparsers(dest="cmd", required=True)
+    k = sp.add_parser("kshift")
+    k.add_argument("--data", required=True)
+    k.add_argument("--feats", default="feats_c1")
+    k.add_argument("--splits", default="splits.json")
+    k.add_argument("--out", default="runs/m1")
+    k.add_argument("--C", type=float, default=10.0)
+    k.add_argument("--reps", type=int, default=5, help="random class subsets per (K_fit, K_apply)")
+    k.add_argument("--fit_prior", type=float, default=0.5)
     e = sp.add_parser("extract")
     e.add_argument("--data", required=True, help="folder with train_data.csv and *_mapping.csv")
     e.add_argument("--train_dir", required=True)
@@ -591,8 +717,12 @@ def main():
     b.add_argument("--sub_prior", type=float, default=TEST_PRIOR["sub"], help="novel share used to fit b_sub")
     b.add_argument("--sup_prior", type=float, default=TEST_PRIOR["sup"], help="novel share used to fit b_sup")
     b.add_argument("--sweep", action="store_true", help="also run the prior-shift sweep p = 0.1 ... 0.9")
+    b.add_argument("--transductive", action="store_true",
+                   help="also write a '*_tr' submission whose novel score is shifted so the "
+                        "predicted novel rate on the test images matches TEST_PRIOR")
     a = p.parse_args()
-    {"extract": cmd_extract, "splits": cmd_splits, "baseline": cmd_baseline}[a.cmd](a)
+    {"extract": cmd_extract, "splits": cmd_splits, "baseline": cmd_baseline,
+     "kshift": cmd_kshift}[a.cmd](a)
 
 
 if __name__ == "__main__":

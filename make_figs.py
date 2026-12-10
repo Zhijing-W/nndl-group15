@@ -7,8 +7,10 @@
 fig1_threshold   why a fitted novel logit b does not transfer: the known-class score of a
                  NOVEL image grows with the number of known classes K, while a seen image's
                  does not, so a bar calibrated at small K sits too low at large K.
-fig3_hierarchies M1 / M2 / M3 / shuffled control, drawn to scale of the real class counts.
 fig2_prior       prior-shift sensitivity from prior_sweep_*.csv.
+fig3_transductive  the controlled K-shift experiment (kshift.csv) and the effect of the
+                 one-scalar transductive correction on the real test set.
+fig4_hierarchies M1 / M2 / M3 / shuffled control, drawn to scale of the real class counts.
 """
 import argparse
 import os
@@ -164,10 +166,10 @@ def fig_hierarchies(a):
         _edge(ax, 0.5, 0.575, x, 0.445, dashed=True)
     ax.text(0.5, 0.12, "same shape and sizes,\nmembers permuted at random",
             ha="center", fontsize=6.3, color="0.35")
-    fig.savefig(os.path.join(a.out, "fig3_hierarchies.pdf"))
-    fig.savefig(os.path.join(a.out, "fig3_hierarchies.png"))
+    fig.savefig(os.path.join(a.out, "fig4_hierarchies.pdf"))
+    fig.savefig(os.path.join(a.out, "fig4_hierarchies.png"))
     plt.close(fig)
-    print("fig3_hierarchies: ok")
+    print("fig4_hierarchies: ok")
 
 
 # --------------------------------------------------------------------- fig 3
@@ -214,6 +216,60 @@ def fig_prior(a):
     print("fig2_prior: ok")
 
 
+# --------------------------------------------------------------------- fig 3
+def fig_transductive(a):
+    k = pd.read_csv(os.path.join(a.runs, "kshift.csv"))
+    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(6.8, 2.5), gridspec_kw={"width_ratios": [1.25, 1]})
+
+    lab = [f"{r.K_fit}$\\to${r.K_apply}" for r in k.itertuples()]
+    x = np.arange(len(k))
+    ax.bar(x - 0.19, k.ce_direct, 0.38, color=C_NOVEL, label="transfer the fitted bar")
+    ax.bar(x + 0.19, k.ce_transductive, 0.38, color=C_SEEN, label="shift it to match the prior")
+    for i, g in enumerate(k.ce_gain):
+        if g > 0.04:
+            ax.text(i, max(k.ce_direct[i], k.ce_transductive[i]) + 0.04, f"$-${g:.0%}",
+                    ha="center", fontsize=6.5, color="0.25")
+    n_ctrl = int((k.K_fit == k.K_apply).sum())
+    ax.axvline(len(k) - n_ctrl - 0.5, color="0.6", lw=0.8, ls=":")
+    ax.text(len(k) - n_ctrl / 2 - 0.5, 1.60, "controls ($K$ unchanged)",
+            ha="center", fontsize=6.3, color="0.4")
+    ax.set_xticks(x); ax.set_xticklabels(lab, fontsize=7)
+    ax.set_xlabel("known classes, fitted $\\to$ applied")
+    ax.set_ylabel("cross-entropy")
+    ax.set_title("(a) the fix recovers most of what the shift costs,\n"
+                 "and little when there is no shift", fontsize=8)
+    ax.set_ylim(0, 1.72)
+    ax.legend(frameon=False, fontsize=6.8, loc="upper right", bbox_to_anchor=(1.0, 0.86))
+
+    tags = [("linear", "bias"), ("linear_msp", "MSP")]
+    before = [pd.read_csv(os.path.join(a.runs, f"test_pred_{t}.csv")).superclass_index.eq(
+        ps.NOVEL_SUPER).mean() for t, _ in tags]
+    after = [pd.read_csv(os.path.join(a.runs, f"test_pred_{t}_tr.csv")).superclass_index.eq(
+        ps.NOVEL_SUPER).mean() for t, _ in tags]
+    x = np.arange(len(tags))
+    ax2.bar(x - 0.19, before, 0.38, color=C_NOVEL, label="as fitted")
+    ax2.bar(x + 0.19, after, 0.38, color=C_SEEN, label="after the shift")
+    ax2.axhline(ps.TEST_PRIOR["sup"], ls="--", lw=1, color="0.3")
+    ax2.text(-0.45, ps.TEST_PRIOR["sup"] + 0.014, f"expected {ps.TEST_PRIOR['sup']:.0%}",
+             fontsize=7, color="0.3", ha="left")
+    for i, (b_, a_) in enumerate(zip(before, after)):  # label inside tall bars, above short ones
+        for off, v in [(-0.19, b_), (0.19, a_)]:
+            tall = v > 0.08
+            ax2.text(i + off, v - 0.012 if tall else v + 0.008, f"{v:.1%}", ha="center",
+                     fontsize=6.8, va="top" if tall else "bottom",
+                     color="white" if tall else "0.15")
+    ax2.set_xticks(x); ax2.set_xticklabels([n for _, n in tags])
+    ax2.set_ylim(0, 0.40)
+    ax2.set_ylabel("test images called novel superclass")
+    ax2.set_title("(b) on the real test set\n", fontsize=8)
+    ax2.legend(frameon=False, fontsize=6.8, loc="lower right")
+    fig.subplots_adjust(wspace=0.38)
+    fig.savefig(os.path.join(a.out, "fig3_transductive.pdf"))
+    fig.savefig(os.path.join(a.out, "fig3_transductive.png"))
+    plt.close(fig)
+    print("fig3_transductive: ok")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--data", default="Released_Data_NNDL_2025")
@@ -224,5 +280,6 @@ if __name__ == "__main__":
     a = p.parse_args()
     os.makedirs(a.out, exist_ok=True)
     fig_threshold(a)
-    fig_hierarchies(a)
     fig_prior(a)
+    fig_transductive(a)
+    fig_hierarchies(a)

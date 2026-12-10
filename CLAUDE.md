@@ -50,9 +50,15 @@
 阶段 2（12/11–12/12）
 - [x] MSP 对照（`--rules msp`）和 mistake severity 都加进 `phase1_starter.py` 了，
       补上 proposal 承诺但原计划漏掉的两项。用法见 README。
+- [x] 直推式先验匹配（`--transductive`）+ 受控验证子命令（`kshift`）。
+      一个标量平移，把 3.7% 的新超类率拉回 27.1%；受控实验里 CE 降 18–66%，
+      没有 K 偏移时几乎不起作用。详见 EXPERIMENTS.md 第 4 节。
 - [ ] 还欠 proposal 的：两阶段 logistic 校准器（`msp` 规则已经用了 logistic 映射，
       但 proposal 要的是在 max cosine 上估 a 和 b_s 的版本）、CLIP-Adapter。
       LoRA 已砍。时间不够就写进 limitations，别硬塞。
+- [ ] 可选的正交轴：ViT-B/16 特征。理由不是"更大更好"，而是 64×64 放大 3.5 倍后
+      B/32 只有 7×7 个 patch。**必须等 B/32 上的主表填满再做**，而且 M1/M2/M3
+      要各自在同一份特征上比，否则混淆。handout 没有任何模型限制，查过了。
 - [ ] 把 Shun 的 M1/M2/M3/shuffled 输出都用同一个计分器跑 3 个 seed，填进结果总表
 - [ ] M3 的 WordNet 分组定好后，传给 `severity(..., group=...)`，severity 才有区分度
       （两层树上跨超类错误只有 0.5%，几乎没有头寸）
@@ -65,6 +71,13 @@
 - 脚本里的 M1 是 sklearn 逻辑回归，只当参照；主表里的 M1 用 Shun 的 PyTorch 版本（文本向量初始化，公式 3），这样和 M2 公平比较。
 - `est_*` 是把验证集的 seen / novel 部分按测试集比例重新加权得到的估计值，用来和 baseline 比。子类的 novel 部分只包含已知超类下的新子类。
 - reptile 超类里其实也有两栖类（蛙、蝾螈）和三角龙。
+- **别再试的死路**（已测过）：换 novelty 检测分数没用。`bias` 和 energy score（proposal ref [5]）
+  的 Spearman = +1.000000，**它们是同一个排序**，我们等于早就实现了 [5]。
+  kNN / 特征空间密度明显更差（0.755 vs 0.893）。排序质量已到顶，能捡的只有切点位置。
+- **评分口径**（handout 第 3(3) 节 + 第 4 节，查过原文）：这类项目**明确不按性能评分**，
+  看的是探索了哪些方法和分析质量。Quality 占 40%，拿满分需要"算法框 / 模型公式 /
+  形式化的 conjecture"三者至少其一 —— 公式 1–3 已满足，**K 偏移那个发现正好能写成 conjecture**，
+  两个都占上。Originality 25%、Clarity 30%、Significance 5%。
 - **MSP 对照的关键发现**：验证集上 `bias` 明显赢（est_sup_ce 0.098 vs 0.369），
   但**真实测试集上反过来** —— `msp` 判了 25.7% 是 novel 超类（期望 28%，很准），
   `bias` 只判了 3.7%。说明 LOSO 拟合出来的绝对门槛 b 迁移不过去，
