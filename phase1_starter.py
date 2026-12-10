@@ -434,6 +434,12 @@ def severity(P_sub, y_sub, parent, group=None):
             lca = np.where(group[pw] == group[yw], 1.0, np.where(same_sup, 2.0, 3.0))
         out["sub_severity"] = float(lca.mean())
         out["sub_sev_cross_super"] = float((~same_sup).mean())
+        # Severity alone is conditioned on being wrong, so a model that makes MORE mistakes can
+        # post a LOWER severity simply because its extra mistakes are near ones -- on this data
+        # that inverts the ranking and flatters the shuffled control. Report the unconditional
+        # average distance (correct answers contribute 0) next to it; it is the quantity that
+        # actually orders the models, and it is what Bertinetto et al. pair severity with.
+        out["sub_hdist"] = float(lca.sum() / seen.sum())
     return out
 
 
@@ -551,7 +557,7 @@ def evaluate(per_seed, test, known_sub, y_sup, parent, sup_prior, sub_prior, rul
 SHOW = ["est_sup_acc", "est_sup_ce", "est_sub_acc", "est_sub_ce",
         "sup_acc_seen", "sup_acc_novel_loso", "sup_ce_seen", "sup_ce_novel_loso",
         "sub_acc_seen", "sub_acc_novel", "sub_ce_seen", "sub_ce_novel", "sub_novel_auroc",
-        "sub_acc_closed", "sub_severity", "sub_sev_cross_super", "sub_false_novel"]
+        "sub_acc_closed", "sub_severity", "sub_hdist", "sub_sev_cross_super", "sub_false_novel"]
 
 
 def cmd_baseline(a):
