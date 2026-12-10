@@ -7,8 +7,8 @@
 fig1_threshold   why a fitted novel logit b does not transfer: the known-class score of a
                  NOVEL image grows with the number of known classes K, while a seen image's
                  does not, so a bar calibrated at small K sits too low at large K.
-fig2_hierarchies M1 / M2 / M3 / shuffled control, drawn to scale of the real class counts.
-fig3_prior       prior-shift sensitivity from prior_sweep_*.csv.
+fig3_hierarchies M1 / M2 / M3 / shuffled control, drawn to scale of the real class counts.
+fig2_prior       prior-shift sensitivity from prior_sweep_*.csv.
 """
 import argparse
 import os
@@ -164,10 +164,10 @@ def fig_hierarchies(a):
         _edge(ax, 0.5, 0.575, x, 0.445, dashed=True)
     ax.text(0.5, 0.12, "same shape and sizes,\nmembers permuted at random",
             ha="center", fontsize=6.3, color="0.35")
-    fig.savefig(os.path.join(a.out, "fig2_hierarchies.pdf"))
-    fig.savefig(os.path.join(a.out, "fig2_hierarchies.png"))
+    fig.savefig(os.path.join(a.out, "fig3_hierarchies.pdf"))
+    fig.savefig(os.path.join(a.out, "fig3_hierarchies.png"))
     plt.close(fig)
-    print("fig2_hierarchies: ok")
+    print("fig3_hierarchies: ok")
 
 
 # --------------------------------------------------------------------- fig 3
@@ -208,10 +208,10 @@ def fig_prior(a):
     fig.text(0.5, -0.20, "$\\star$ / $+$ marks where the estimated CE bottoms out "
              "(bias needs $p \\gg$ the true prior to compensate; MSP does not)",
              ha="center", fontsize=6.3, color="0.3")
-    fig.savefig(os.path.join(a.out, "fig3_prior.pdf"))
-    fig.savefig(os.path.join(a.out, "fig3_prior.png"))
+    fig.savefig(os.path.join(a.out, "fig2_prior.pdf"))
+    fig.savefig(os.path.join(a.out, "fig2_prior.png"))
     plt.close(fig)
-    print("fig3_prior: ok")
+    print("fig2_prior: ok")
 
 
 if __name__ == "__main__":
