@@ -20,6 +20,10 @@ from phase1_starter import (
 )
 
 MODELS = ("m1", "m2", "m3", "m3_shuffled")
+# Scored offline in this order. 'mean_match' is the one the test export ships, so it has to be
+# in the table too: picking a model under one operating point and submitting another is not a
+# comparison. See EXPERIMENTS.md section 11.
+CALIBRATIONS = ("empirical", "prior", "mean_match")
 # The proposal splits reptile into two internal groups and 14 direct leaves.
 # The other superclasses have only direct leaves. IDs follow subclass_mapping.csv.
 REPTILE_GROUPS = {
@@ -190,13 +194,29 @@ def fit_root(folds, exclude=None):
     return fit_novelty("bias", z, t, prior), prior
 
 
-def loso_novel_metrics(folds, target_prior, adjust):
+def loso_novel_metrics(folds, target_prior, mode):
+    """Novel-superclass metrics at the operating point each calibration would ship.
+
+    'mean_match' mirrors the export: the shift is found by matching the MEAN novel probability
+    over the whole fold, using only the fold's aggregate novel share -- the same single number
+    the test-time procedure assumes it knows (there, 0.28). No per-image label is read."""
     log_probability, hits = [], []
     for held, (_, scores) in enumerate(folds):
         params, source_prior = fit_root(folds, exclude=held)
         novel = scores.target == len(scores.children)
+        if mode == "prior":
+            delta = logit(target_prior) - logit(source_prior)
+        elif mode == "mean_match":
+            # Match to THIS batch's own novel rate, not the test prior. The procedure assumes it
+            # knows the novel share of the batch it is scoring; offline that share is the fold's,
+            # not the test set's. Targeting 0.28 on a fold that is ~71% novel would measure the
+            # mismatch between the two batches, not the method.
+            whole = scores.predict(np.arange(len(scores.target)), params)
+            delta = match_mean(float(novel.mean()),
+                               lambda d: complete(shift_known(whole[:, :-1], d)))
+        else:
+            delta = 0.0
         p = scores.predict(np.flatnonzero(novel), params)
-        delta = logit(target_prior) - logit(source_prior) if adjust else 0.0
         p = complete(shift_known(p[:, :-1], delta))
         log_probability.extend(-np.log(p[:, -1].clip(1e-12)))
         hits.extend(p.argmax(1) == len(scores.children))
@@ -220,8 +240,7 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
     loso = root_scores(X, y_sup, split["loso"], text[0], scale)
     root_params, source_super = fit_root(loso)
     root_prob = root.predict(np.arange(len(val)), root_params)
-    root_metrics = {mode: loso_novel_metrics(loso, priors["sup"], mode == "prior")
-                    for mode in ("empirical", "prior")}
+    root_metrics = {mode: loso_novel_metrics(loso, priors["sup"], mode) for mode in CALIBRATIONS}
     targets = np.where(np.isin(y_sub[val], y_sub[train]), y_sub[val], NOVEL_SUB)
     source_sub = float((targets == NOVEL_SUB).mean())
     # Both halves contribute held-out calibration scores. Every image is scored
@@ -243,8 +262,20 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
             sub_prob = subclass_probabilities(heads, score, params)
             fold_sub_prior = (targets[cal] == NOVEL_SUB).mean()
             for mode, (sup, sub) in predictions.items():
-                delta_sup = logit(priors["sup"]) - logit(source_super) if mode == "prior" else 0.0
-                delta_sub = logit(sub_target_prior(flat, priors)) - logit(fold_sub_prior) if mode == "prior" else 0.0
+                if mode == "mean_match":
+                    # Same search the export uses, but targeting the scored half's own novel
+                    # share rather than the test prior -- see loso_novel_metrics. The main split
+                    # holds no novel superclass at all, so the root is left unshifted here and
+                    # its novelty is measured on the LOSO folds instead.
+                    r = root_prob[score]
+                    delta_sup = 0.0
+                    delta_sub = match_mean(
+                        float((targets[score] == NOVEL_SUB).mean()),
+                        lambda d: compose(r, sub_prob, parent, flat, 0.0, d)[1])
+                else:
+                    delta_sup = logit(priors["sup"]) - logit(source_super) if mode == "prior" else 0.0
+                    delta_sub = (logit(sub_target_prior(flat, priors)) - logit(fold_sub_prior)
+                                 if mode == "prior" else 0.0)
                 sup[score], sub[score] = compose(root_prob[score], sub_prob, parent, flat, delta_sup, delta_sub)
 
         by_model[model] = predictions
@@ -335,6 +366,30 @@ def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, 
     pd.DataFrame(diagnostics).to_csv(out / "test_novelty.csv", index=False)
 
 
+PAIRS = (("m2", "m1"), ("m3", "m2"), ("m3", "m3_shuffled"), ("m2_m3", "m3"))
+
+
+def paired_report(df, metric="est_sub_ce", calibration="prior"):
+    """A mean gap is not a result if its sign flips across seeds.
+
+    The seeds share a training split, so the models are paired on every seed and the honest
+    read is the per-seed difference, not the gap between two averages. A gap smaller than the
+    seed-to-seed spread, or one that changes sign, is noise and must not be reported as a
+    finding."""
+    d = df[df.calibration == calibration].pivot_table(index="model", columns="seed", values=metric)
+    seeds = list(d.columns)
+    print(f"\nPaired per-seed differences in {metric} ({calibration} calibration, "
+          f"negative favours the first model):", flush=True)
+    for a, b in PAIRS:
+        if a not in d.index or b not in d.index:
+            continue
+        gap = d.loc[a, seeds].to_numpy() - d.loc[b, seeds].to_numpy()
+        agree = bool((gap < 0).all() or (gap > 0).all())
+        print(f"  {a:11s} - {b:11s} {np.array2string(gap, precision=4, floatmode='fixed'):>28s}"
+              f"  mean {gap.mean():+.4f}  "
+              f"{'consistent' if agree else 'SIGN FLIPS -- not a result'}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", required=True, help="Directory with the course CSVs")
@@ -347,7 +402,8 @@ def main():
     parser.add_argument("--shuffle-seed", type=int, default=15)
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--validation-only", action="store_true")
-    parser.add_argument("--mean-match", action="store_true", help="Also export soft test-prior matching")
+    parser.add_argument("--mean-match", action=argparse.BooleanOptionalAction, default=True,
+                        help="Export the soft test-prior matched candidate (always scored offline)")
     parser.add_argument("--blend", action="store_true", help="Also score and export the equal-weight M2/M3 blend")
     args = parser.parse_args()
     if args.blend and not {"m2", "m3"}.issubset(args.models):
@@ -382,11 +438,15 @@ def main():
         fits.append(fit)
     df = pd.DataFrame(rows)
     df.to_csv(args.out / "val_per_seed.csv", index=False)
-    summary = df.groupby(["model", "calibration"], sort=False).mean(numeric_only=True).drop(columns="seed")
-    summary.to_csv(args.out / "val_summary.csv")
-    columns = ["est_sup_acc", "est_sup_ce", "est_sub_acc", "est_sub_ce",
-               "sub_acc_seen", "sub_acc_novel", "sub_acc_closed", "sub_novel_auroc", "sub_severity"]
-    print(summary[columns].round(4).to_string(), flush=True)
+    grouped = df.drop(columns="seed").groupby(["model", "calibration"], sort=False)
+    summary = grouped.mean(numeric_only=True)
+    spread = grouped.std(numeric_only=True, ddof=0)
+    summary.join(spread.add_suffix("_std")).to_csv(args.out / "val_summary.csv")
+    columns = ["est_sup_ce", "est_sub_ce", "sub_acc_closed", "sub_novel_auroc", "sub_hdist"]
+    table = pd.DataFrame({c: summary[c].round(4).astype(str) + " ± " + spread[c].round(4).astype(str)
+                          for c in columns}, index=summary.index)
+    print(table.to_string(), flush=True)
+    paired_report(df)
     if not args.validation_only:
         print("Refitting heads on all training images and exporting test predictions...", flush=True)
         predict_test(args.out, args.models, X, Xte, y_sup, y_sub, text, scale, names, parent, group_maps, fits,

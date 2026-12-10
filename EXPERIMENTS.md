@@ -184,6 +184,8 @@ The phase-1 severity calculation forces a known subclass on seen examples and me
 
 Both novelty rules produced the same closed-set severity for each flat head. Independent superclass/subclass argmax labels were inconsistent on about 0.0–0.2% of images. A shared three-level tree adds sensitivity to whether mistakes stay within the snake or lizard groups.
 
+**Report `sub_hdist`, not `sub_severity`, when comparing models.** Severity averages over mistakes only, so a model that makes more of them can post a lower severity when its extra mistakes are near ones. On the three-level tree that inverts the ranking: the shuffled control reads best at 1.7415 against M3's 1.8215 while being worse on closed-set accuracy, AUROC and estimated CE. `sub_hdist` averages the same distance over every seen image and scores a correct answer as zero; it orders the models exactly as estimated CE does.
+
 ## 7. Data checks
 
 - The 11,180 actual test files take precedence over the legacy example's 12,377 rows.
@@ -238,15 +240,46 @@ The four models use the same frozen features, text-initialized cosine heads, mil
 
 Each row uses adjustment toward the inferred test priors. Reported accuracy and CE estimates reweight the offline seen and novel components. Subclass novelty metrics use held-out subclasses of known superclasses.
 
-| Model | Estimated subclass CE ↓ | Estimated subclass accuracy ↑ | Seen subclass accuracy ↑ | Novel subclass accuracy ↑ |
+| Model | Estimated subclass CE ↓ | Closed-set accuracy ↑ | Novelty AUROC ↑ | Hierarchical distance ↓ |
 | --- | ---: | ---: | ---: | ---: |
-| M1, matched cosine head | 0.3709 | 86.87% | 55.51% | 95.20% |
-| M2 | 0.3569 | 86.10% | 63.45% | 92.12% |
-| M3 | 0.3409 | 85.82% | 67.51% | 90.69% |
-| M3 shuffled | 0.4072 | 84.55% | 60.95% | 90.83% |
-| Equal M2/M3 blend | 0.3357 | 86.84% | 65.51% | 92.51% |
+| M1, matched cosine head | 0.3709 ± 0.0112 | 0.9369 ± 0.0036 | 0.8757 ± 0.0076 | 0.1143 ± 0.0048 |
+| M2 | 0.3569 ± 0.0246 | 0.9422 ± 0.0071 | 0.8930 ± 0.0139 | 0.1050 ± 0.0140 |
+| M3 | 0.3409 ± 0.0158 | 0.9435 ± 0.0035 | 0.9082 ± 0.0094 | 0.1031 ± 0.0081 |
+| M3 shuffled | 0.4072 ± 0.0221 | 0.9260 ± 0.0048 | 0.8769 ± 0.0131 | 0.1290 ± 0.0097 |
+| Equal M2/M3 blend | 0.3357 ± 0.0180 | 0.9441 ± 0.0051 | 0.9057 ± 0.0111 | 0.1018 ± 0.0112 |
 
-Raw-to-adjusted estimated subclass CE falls from 0.4560 to 0.3569 for M2 and from 0.4503 to 0.3409 for M3. The adjustment raises estimated accuracy by favoring accurate novel rejection, at the cost of some seen accuracy. At the superclass level, shared-split estimated CE moves from 0.0458 to 0.0538. The novelty shift works differently at the two levels.
+Spread is the population standard deviation over the three seeds. Raw-to-adjusted estimated subclass CE falls from 0.4560 to 0.3569 for M2 and from 0.4503 to 0.3409 for M3. The adjustment raises estimated accuracy by favoring accurate novel rejection, at the cost of some seen accuracy. At the superclass level, shared-split estimated CE moves from 0.0458 to 0.0538. The novelty shift works differently at the two levels.
+
+#### Which of these gaps is a result
+
+The seeds share a training split, so the models are paired on every seed and the honest read is the per-seed difference, not the gap between two averages. `hierarchy.py` prints this table.
+
+| Difference in estimated subclass CE | seed 0 | seed 1 | seed 2 | Mean | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| M2 − M1 | −0.0171 | **+0.0088** | −0.0338 | −0.0140 | sign flips; the mean gap is smaller than M2's own spread (0.0246). **Not a result.** |
+| M3 − M2 | −0.0077 | −0.0285 | −0.0118 | −0.0160 | same sign, but comparable to the spread |
+| M3 − M3 shuffled | −0.0617 | −0.0753 | −0.0620 | −0.0663 | same sign and roughly three times the spread |
+| Blend − M3 | −0.0089 | −0.0020 | −0.0047 | −0.0052 | same sign, far below the spread |
+
+Three paired seeds agreeing is weak on its own: under a sign test that happens with probability 0.25. Only the M3 versus shuffled gap is also large relative to the spread, so it is the only comparison this evidence supports on its own terms.
+
+**Adding depth alone does not reliably help; the semantics of the grouping do.** M2 over M1 changes sign across seeds, so the two-level tree cannot be claimed to beat the flat pair of heads here. M3 over its shuffled control holds on every seed at roughly three times the spread, and the shuffled tree is the worst model of the five, below even M1: the same shape, the same depth and the same group sizes, filled with the wrong members, actively hurts. The payoff comes from grouping subclasses that belong together, not from the extra level.
+
+The caveat in the next subsection still applies: across four held-out sets M3 beats the shuffled control on three, so the effect depends on which subclasses are held out.
+
+#### Calibration does not change the ranking
+
+`mean_match` is the operating point the test export ships, so it is scored offline too, targeting the scored batch's own novel share rather than the test prior. Targeting 0.28 on a validation fold that is about 47% novel at the subclass level would measure the gap between two batches rather than the method, and does collapse estimated superclass accuracy to 0.65.
+
+| Estimated subclass CE | empirical | prior | mean_match |
+| --- | ---: | ---: | ---: |
+| M1 | 0.4954 | 0.3709 | 0.4949 |
+| M2 | 0.4560 | 0.3569 | 0.4769 |
+| M3 | 0.4503 | 0.3409 | 0.4501 |
+| M3 shuffled | 0.5324 | 0.4072 | 0.5207 |
+| Equal M2/M3 blend | 0.4340 | 0.3357 | 0.4444 |
+
+The ordering blend < M3 < M2 < M1 < shuffled holds under all three. Selecting a model on the `prior` numbers and submitting the `mean_match` export is therefore safe. The absolute values are not comparable across columns because each targets a different novel share.
 
 ### Alternate held-out subclasses and blend
 
@@ -272,6 +305,6 @@ Regenerate alternate splits with `phase1_starter.py splits --data "$D" --out <sp
 
 ### Test candidate
 
-Use `m2_m3_mean_match` as the blended candidate for subclass CE. It averages two coherent tree outputs, keeps the shared root probabilities, and uses unlabeled test-batch matching to make the average novel probabilities 28% and 79%. The alternative odds correction `m2_m3_prior` predicts approximately 16% novel superclasses on the test inputs, suggesting remaining class-count shift. The offline comparison supports the blend under the odds correction. The mean-matched export is a deployment choice whose labeled test performance still needs measurement.
+Use `m2_m3_mean_match` as the blended candidate for subclass CE. Note that the blend's margin over M3 alone is 0.0052, well below the 0.018 seed spread, so this evidence does not settle the choice between them; the blend is also an ensemble rather than an answer to where novelty should be declared, so the report should carry M1/M2/M3/shuffled as the main comparison and the blend as a follow-up check. It averages two coherent tree outputs, keeps the shared root probabilities, and uses unlabeled test-batch matching to make the average novel probabilities 28% and 79%. The alternative odds correction `m2_m3_prior` predicts approximately 16% novel superclasses on the test inputs, suggesting remaining class-count shift. The offline comparison supports the blend under the odds correction. The mean-matched export is a deployment choice whose labeled test performance still needs measurement.
 
 For a superclass-accuracy experiment, focus on the root head. M2, M3, and their blend share that head. A reasonable next test is to compare a finer-patch frozen ViT-B/16 with ViT-B/32 using the same known-class calibration setup and held-out sets. Preserve the ViT-B/32 comparison for the report.
