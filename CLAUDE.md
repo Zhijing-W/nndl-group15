@@ -32,13 +32,20 @@
 
 ## Zhijing 的任务
 阶段 1（12/10 之前）
-- [ ] 装环境：`pip install open_clip_torch torch torchvision pandas scikit-learn scipy`
-- [ ] `python phase1_starter.py extract --data . --train_dir train_images --test_dir test_images --out feats_c1`
-- [ ] `python phase1_starter.py splits --data . --out splits.json`
-- [ ] `python phase1_starter.py baseline --data . --feats feats_c1 --splits splits.json --out runs/m1 --sweep`
-- [ ] 数测试图数量（proposal 写的是 11,180，示例提交是 12,377）；挑 10 张训练图和 10 张测试图并排对比（训练图像是生成的，测试图呢？）
-- [ ] 建 GitHub 仓库，邀请 Shun；把 `feats_c1/` 和 `splits.json` 传到 Drive 共享给 Shun
+- [x] 装环境：`uv venv --python 3.11 .venv` + `uv pip install --python .venv/bin/python ...`
+      （系统 python 是 3.14，torch 没有轮子，所以单独建了 venv）
+- [x] extract / splits / baseline 都跑完了。数据在 `Released_Data_NNDL_2025/` 子目录里，
+      所以实际命令是 `--data Released_Data_NNDL_2025 --train_dir Released_Data_NNDL_2025/train_images ...`，
+      完整命令见 README。extract 在 Mac CPU 上约 15 分钟。
+- [x] 数测试图数量：实际 **11,180** 张（`0.jpg`–`11179.jpg` 连续），proposal 是对的；
+      `example_test_predictions.csv` 的 12,377 行是旧版本遗留，多出的 1,197 行没有对应图片。
+      并排对比：**测试图也是生成的**，和训练图同一套风格（64×64、无 EXIF、文件大小分布一致），
+      没有 synthetic → real 域偏移；测试集里肉眼就能看到鱼这类 novel 超类。
+- [x] 建 GitHub 仓库：<https://github.com/Zhijing-W/nndl-group15>（私有）。
+      `feats_c1/`（18 MB）和 `splits.json` **直接提交进了仓库**，不走 Drive，Shun `git pull` 即可。
+      还差：邀请 Shun（需要他的 GitHub 用户名）。
 - [ ] 排行榜一开放，就提交 `runs/m1/test_pred_linear.csv`，概率在 `test_Psup_*.npy` / `test_Psub_*.npy`
+      （还没开放）
 
 阶段 2（12/11–12/12）
 - [ ] 把 Shun 的 M1/M2/M3/shuffled 输出都用同一个计分器跑 3 个 seed，填进结果总表
@@ -51,4 +58,8 @@
 - 脚本里的 M1 是 sklearn 逻辑回归，只当参照；主表里的 M1 用 Shun 的 PyTorch 版本（文本向量初始化，公式 3），这样和 M2 公平比较。
 - `est_*` 是把验证集的 seen / novel 部分按测试集比例重新加权得到的估计值，用来和 baseline 比。子类的 novel 部分只包含已知超类下的新子类。
 - reptile 超类里其实也有两栖类（蛙、蝾螈）和三角龙。
+- **阶段 1 的关键发现**：linear probe 在测试集上只把 3.7% 判成 novel 超类（期望 ~28%），
+  而 zero-shot 判了 19.6%。多出来的 novel 图主要被塞进了 reptile（linear 39.5% vs zero-shot 24.2%）——
+  reptile 本来就是个杂烩桶，成了 open-set 的垃圾桶。LOSO 拟合出来的 b_sup 迁移到真实测试集时明显不够：
+  LOSO 每折只剩 2 个已知超类，测试时有 3 个。这点要在 Analysis 里讲，也是 M2/M3 的动机。
 - Mac 上跑 extract 时 `--workers 0`（默认值）最稳。
