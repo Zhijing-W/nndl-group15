@@ -1,0 +1,6 @@
+{
+ "arch": "ViT-B-32",
+ "pretrained": "openai",
+ "crops": 1,
+ "logit_scale": 100.00000762939453
+}

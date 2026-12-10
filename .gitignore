@@ -1,0 +1,15 @@
+# virtualenv
+.venv/
+__pycache__/
+*.pyc
+
+# course data (not ours to redistribute) and the raw archive
+Released_Data_NNDL_2025/
+*.zip
+
+# cached features: feats_c1/ is committed (18 MB, shared with Shun);
+# multi-crop features are 5x bigger, keep them out
+feats_c1_crops5/
+runs/**/*.npy
+
+.DS_Store
