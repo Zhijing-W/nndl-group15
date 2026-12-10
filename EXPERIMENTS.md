@@ -1,433 +1,277 @@
-# 实验文档
+# Experiments
 
 Group 15 · COMS 4776 · *Where to Say "Novel" in a Label Hierarchy*
-记录到 2026-12-09（阶段 1 完成 + MSP 对照 + severity）。Shun 的 M1/M2/M3 还没并进来。
 
-本文档只写**已经跑出来的结果**和**从结果推出的结论**。待办在 `CLAUDE.md`。
+Sections 1–10 record Zhijing's phase-1 results, including the MSP control and mistake severity. The follow-up compares matched cosine heads across the four architectures.
 
----
+## 1. Setup
 
-## 0. 一句话总结
-
-冻结的 CLIP ViT-B/32 加一层线性头，在我们自己的验证集上远超课程 baseline；
-但**最关键的一个数字是错的** —— 真实测试集上只有 3.7% 的图被判成新超类，期望是 28%。
-
-我们定位到了原因：拟合 novel 门槛时已知类只有 2 个，测试时有 3 个，
-而 novel 样本的最高已知类分数随已知类数上升、seen 样本的不随之变化，
-于是在少的那边校准好的横杆，到多的那边就太低了。**三条独立证据**（§3.3）。
-
-修法只要一个标量：在无标签的测试图上平移 novel 分数，让判出的新类率等于已知先验。
-受控实验里它把交叉熵降了 **18–66%**、准确率从 0.589 抬到 0.795，
-而在没有偏移的对照组上几乎不起作用（§4）。真实测试集上把 3.7% 拉回 27.1%。
-
-提交次数只有 5 次，所以模型选择全部由离线证据定，不靠排行榜试错：
-该交 `linear` + `bias` + `_tr`，理由见 §10.1。第一次提交用来**反推真实的新类比例**，
-把项目里最大的那个假设变成已知量（§10.3）。
-
----
-
-## 1. 设置
-
-| | |
+| Setting | Value |
 | --- | --- |
-| backbone | CLIP ViT-B/32（`openai` 权重），**冻结**，特征只算一次缓存在 `feats_c1/` |
-| 训练集 | 6,288 张 64×64 图，3 个超类 × 每类 29 个子类 = 87 个子类 |
-| 测试集 | 11,180 张（`0.jpg`–`11179.jpg` 连续） |
-| 划分 | 每超类留 4 个子类当伪新类（含一蛇一蜥）+ 20% seen 图 + 每超类 LOSO，3 个 seed |
-| 测试集新类比例 | 由课程文档 baseline 那一行反推：新超类 ≈ 0.28，新子类 ≈ 0.79 |
+| Backbone | Frozen CLIP ViT-B/32 (OpenAI weights), cached once in `feats_c1/` |
+| Training | 6,288 images at 64×64, with 29 subclasses in each of three superclasses |
+| Test | 11,180 images, `0.jpg`–`11179.jpg` |
+| Splits | Four held-out subclasses per superclass, including a snake and a lizard. Three seeds sample 20% of the remaining images and provide leave-one-superclass-out (LOSO) folds. |
+| Estimated test novelty | 28% superclass and 79% subclass, inferred from the published baseline accuracy breakdown |
 
-和 baseline 的关系：**backbone 完全相同**。差别全在决策层。
-课程 baseline 的交叉熵（超类 1.36 / 子类 4.44）几乎贴着均匀分布（ln 4 = 1.386 / ln 88 = 4.478），
-也就是说它在概率这项指标上基本没有信息量。
+The course baseline uses the same backbone. Its superclass CE of 1.36 and subclass CE of 4.44 are close to the values for uniform probabilities (ln 4 = 1.386, ln 88 = 4.478).
 
-### 两个 novelty 规则
+### Novelty rules
 
-都在**同一份数据、同一个按测试先验加权的交叉熵目标**上拟合，只有决策形式不同。
+Phase 1 fits both rules on the same data with cross-entropy reweighted to the same image-level test prior.
 
-| | 形式 | 参数 |
+| Rule | Decision | Parameters |
 | --- | --- | --- |
-| `bias`（proposal 公式 1） | 给 novel 一个固定 logit `b`，和已知类一起过 softmax | (τ, b) |
-| `msp`（对照，Hendrycks & Gimpel 2017） | 只在已知类上算 softmax，取最大概率 m，再 `sigmoid(a·m + c)` 映射成"属于已知类"的概率 | (τ, a, c) |
+| `bias` (proposal Eq. 1) | Append a fixed novel logit and softmax over all labels | Temperature τ and novel bias b |
+| `msp` (Hendrycks and Gimpel, 2017) | Softmax over known labels and map the maximum probability m to a known-label probability with sigmoid(a·m + c) | τ, a, c |
 
-`msp` 外面那层 logistic 是必需的：比赛要算交叉熵，纯阈值版的 MSP 只给硬判定，给不出概率。
+The logistic mapping gives MSP full probability outputs for cross-entropy.
 
----
+## 2. M1 reference results
 
-## 2. M1 参照结果（sklearn 线性探针，3 seed 均值 ± 标准差）
+Three-seed mean ± population standard deviation for the scikit-learn linear probe. Estimated metrics reweight offline seen and novel components to the expected test mix.
 
-`est_*` 是把验证集的 seen / novel 部分按测试集比例重新加权后的估计值。
-
-| | 课程 baseline | zeroshot + bias | **linear + bias** | linear + msp |
+| Metric | Course baseline | Zero-shot + bias | Linear + bias | Linear + MSP |
 | --- | --- | --- | --- | --- |
-| est_sup_acc | 0.8042 | 0.9721 ± .0015 | **0.9558 ± .0044** | 0.8884 ± .0047 |
-| est_sup_ce | 1.36 | 0.0888 ± .0055 | **0.0979 ± .0072** | 0.3685 ± .0138 |
-| est_sub_acc | 0.1310 | 0.8043 ± .0021 | **0.8630 ± .0051** | 0.8483 ± .0043 |
-| est_sub_ce | 4.44 | 0.6784 ± .0020 | **0.3652 ± .0075** | 0.4130 ± .0092 |
-| sup_acc_seen | 0.9914 | 0.9851 | 0.9927 | 0.9247 |
-| sup_acc_novel (LOSO) | 0.3291 | 0.9384 | 0.8608 | 0.7950 |
-| sub_acc_seen | 0.6075 | 0.1471 | 0.5333 | 0.5030 |
-| sub_novel_auroc | — | 0.7244 | 0.8858 | 0.8650 |
+| Estimated superclass accuracy | 0.8042 | 0.9721 ± .0015 | 0.9558 ± .0044 | 0.8884 ± .0047 |
+| Estimated superclass CE | 1.36 | 0.0888 ± .0055 | 0.0979 ± .0072 | 0.3685 ± .0138 |
+| Estimated subclass accuracy | 0.1310 | 0.8043 ± .0021 | 0.8630 ± .0051 | 0.8483 ± .0043 |
+| Estimated subclass CE | 4.44 | 0.6784 ± .0020 | 0.3652 ± .0075 | 0.4130 ± .0092 |
+| Seen superclass accuracy | 0.9914 | 0.9851 | 0.9927 | 0.9247 |
+| Novel superclass accuracy (LOSO) | 0.3291 | 0.9384 | 0.8608 | 0.7950 |
+| Seen subclass accuracy | 0.6075 | 0.1471 | 0.5333 | 0.5030 |
+| Subclass novelty AUROC | — | 0.7244 | 0.8858 | 0.8650 |
 
-**读这张表要小心三件事：**
+The reweighted subclass estimate uses held-out subclasses of known superclasses as its novel examples. On the actual test set, that category also includes novel superclasses. The assumed 79% novel share makes overall subclass accuracy especially sensitive to rejection.
 
-1. `est_*` **偏乐观**。子类的 novel 部分只包含"已知超类下的新子类"，
-   而真实测试集的新子类还包括来自新超类的图。而且 79% 的权重压在"判成 novel"上，
-   这件事比"认出具体品种"容易得多。
-2. `linear` 的 `sub_acc_seen` 只有 **0.533**，反而**低于**课程 baseline 的 0.6075。
-   这是提高 novel 门槛换来的 —— 更敢说"不认识"，就更容易把认识的也拒了（`sub_false_novel` = 0.456）。
-3. zeroshot 的 `sub_acc_seen` 只有 0.147，但这是**加了 novel 选项之后**的数字。
-   闭集强制选择（丢掉 novel 列）下它有 **0.703**。两者差距本身就说明 novel 列抢走了多少概率质量。
+Linear with bias gets 0.533 seen subclass accuracy and a 0.456 false-novel rate on the proxy split. The zero-shot head gets 0.147 seen accuracy with novelty enabled and 0.703 in closed-set forced choice. The difference measures the impact of the reject decision on seen predictions.
 
----
+## 3. Transferring the fitted novel bias
 
-## 3. 核心发现：拟合出来的 novel 门槛 `b` 迁移不过去
+### 3.1 Test prediction rates
 
-### 3.1 现象
-
-真实测试集上，被判成**新超类**的比例：
-
-| | 判成 novel 超类 | 期望 |
+| Rule | Test images predicted as novel superclass | Estimated test prior |
 | --- | --- | --- |
-| linear + **bias** | **3.7%** | 28% |
-| linear + msp | 25.7% | 28% |
-| zeroshot + bias | 19.6% | 28% |
-| zeroshot + msp | 29.9% | 28% |
+| Linear + bias | 3.7% | 28% |
+| Linear + MSP | 25.7% | 28% |
+| Zero-shot + bias | 19.6% | 28% |
+| Zero-shot + MSP | 29.9% | 28% |
 
-`bias` 差了近 8 倍，`msp` 几乎踩中。而在验证集上 `bias` 明明大幅领先（est_sup_ce 0.098 vs 0.369）。
-**两边结论相反。**
+The phase-1 linear bias had lower offline superclass CE (0.098 versus 0.369), while its test prediction rate was farther from the estimated prior. Section 5.1 compares rankings and Section 4 measures the effect of shifting the bias.
 
-（剧透：这个矛盾是假的。§5.1 会说明两个规则在超类层的排序**完全相同**，
-差的只是校准；§4 的单标量平移把校准拉齐之后，`bias` 的新类率也回到 27.1%，矛盾消失。）
+### 3.2 Effect of candidate count
 
-### 3.2 机制
+LOSO leaves two known superclasses during calibration. The test head has three. For the bias rule, an image takes a known label when its highest known-class logit after temperature scaling exceeds b. The correct class often keeps the maximum stable for seen images. Novel images have more opportunities to score highly by chance when the candidate count K increases.
 
-要教模型说"这个超类没见过"，训练集里没有样本，所以我们用 **LOSO**：
-轮流假装某个超类不存在，那一类的图就扮演 novel。
-代价是**每一折里模型只认识 2 个超类**，而测试时它认识 3 个。
+Zero-shot logits are per-class cosine similarities, so we can vary K while leaving the scores themselves fixed.
 
-`b` 是一根绝对的横杆：已知类里**最高**的那个分数跳过了 b，就判已知；跳不过，就判 novel。
-
-- 对**已知类**的图，最高分由正确答案撑着，加不加别的候选类几乎不变。
-- 对**新类**的图，三个分数都是瞎猜的，"K 个里取最高"会随 K 系统性上升。
-
-所以候选类一多，新类那边的分数往上漂，已知类那边不动，**两者之间的间隙被压扁**，
-而横杆还停在老位置 —— 于是新类的图全都"跳过去"了。
-
-**图 1(a) 直接量出了这件事**（零样本 logits 是逐类余弦相似度，不依赖候选集合，所以可以干净地改变 K）：
-
-| K（候选类数） | 1 | 2 | 3 | 5 | 12 | 35 | 75 |
+| K | 1 | 2 | 3 | 5 | 12 | 35 | 75 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| novel 图的最高分 | 21.66 | 23.36 | 24.30 | 25.83 | 27.22 | 28.28 | **28.96** |
-| seen 图的最高分 | 30.00 | 30.01 | 30.01 | 30.03 | 30.06 | 30.16 | **30.27** |
-| 间隙 | 8.34 | 6.65 | 5.71 | 4.20 | 2.84 | 1.88 | **1.31** |
+| Novel maximum score | 21.66 | 23.36 | 24.30 | 25.83 | 27.22 | 28.28 | 28.96 |
+| Seen maximum score | 30.00 | 30.01 | 30.01 | 30.03 | 30.06 | 30.16 | 30.27 |
+| Gap | 8.34 | 6.65 | 5.71 | 4.20 | 2.84 | 1.88 | 1.31 |
 
-novel 那条线涨了 7.3，seen 那条线只涨了 0.27。
-**K 从 2 到 3 的那一步，novel 的分数就涨了 0.94，而横杆一动不动。**
+From K=2 to K=3 the novel maximum rises by 0.94. Across the sweep it rises by 7.30, while the seen maximum rises by 0.27.
 
-![间隙随已知类数收缩，以及它在测试集上的后果](figs/fig1_threshold.png)
+![Candidate count and test rejection rates](figs/fig1_threshold.png)
 
-> **图 1** （a）novel 图的最高已知类分数是"K 个错误猜测里取最大"，随 K 稳定上升；
-> seen 图的最高分由正确答案撑着，基本不动。两者之间的灰色间隙正是横杆 `b` 必须落进去的地方，
-> 它从 K=1 的 8.34 被压到 K=75 的 1.31。
-> （b）后果：在 K=2 的 LOSO 折上拟合、在 K=3 的测试集上使用，`bias` 只判出 3.7% 的新超类；
-> 相对量的 MSP 判出 25.7%，几乎踩中期望的 28%。
+**Figure 1.** Panel (a) shows the shrinking gap. Panel (b) compares the corresponding test rejection rates against the expected 28% novel-superclass share.
 
-### 3.3 三条独立证据
+### 3.3 Prior sensitivity
 
-| 证据 | 内容 |
-| --- | --- |
-| ① 直接测量 | 图 1(a) 的 K 曲线：间隙从 8.34 压到 1.31 |
-| ② 测试集行为 | `bias` 判 3.7%，`msp` 判 25.7%（期望 28%） |
-| ③ 先验扫描 | `bias` 要用 p = 0.8 去拟合才能把 est_sup_ce 压到最低（0.053），用真实先验 0.28 只有 0.094；`msp` 的最优点 p = 0.2，本来就贴着真实先验 |
+Three observations point to a calibration shift. The zero-shot score gap narrows as K grows. Linear bias underpredicts test novelty relative to the estimated prior. In the prior sweep, fitting bias at p=0.8 yields its lowest estimated superclass CE (0.053), compared with about 0.094 near the expected p=0.28. The MSP minimum lies near p=0.2. A larger fitting prior raises the bias threshold and can compensate for the increase in K.
 
-证据 ③ 尤其干净：**`bias` 需要一个严重偏离真实先验的 p 来「人为抬高横杆」作补偿，`msp` 不需要。**
+![Sensitivity to the fitting prior](figs/fig2_prior.png)
 
-![先验敏感度](figs/fig2_prior.png)
+**Figure 2.** The horizontal axis gives the novel share assumed during fitting. A higher prior tends to raise seen CE and lower novel CE. The thick green curve weights these terms by the estimated test mix. Symbols mark the minima.
 
-> **图 2** 横轴是**拟合**规则时假定的新类比例 p，点线是真实的测试先验。
-> 拟合用的 p 越大，模型越敢说 novel：seen 的交叉熵升，novel 的降。
-> 绿色粗线是两者按测试比例加权后的估计值，星号 / 加号标出它的最低点。
-> 超类那一栏里，`bias` 的最低点落在 p = 0.8，离真实的 0.28 很远 —— 这就是补偿；
-> `msp` 的最低点在 p = 0.2，本来就贴着真实先验。
+### 3.4 Relative confidence
 
-### 3.4 为什么 MSP 不吃这个亏
+MSP depends on separation among known-class scores. A confidently recognized dog may have 0.95 known-only softmax probability, while a fish may yield 0.38, 0.34, and 0.28. The comparatively flat distribution can signal novelty under different candidate counts. The empirical transfer behavior depends on the dataset and the known-class score distribution.
 
-MSP 看的不是"最高分多少"，而是"最高的那个有多突出"：
+## 4. Transductive prior matching
 
-```
-真狗：  dog 0.95，其余合计 0.05   → 非常突出 → 已知类
-鱼：    0.38 / 0.34 / 0.28       → 谁都不像 → novel
+### 4.1 Method
+
+After fitting (τ, b), use bisection on an unlabeled batch to find a shift δ that matches the fraction of level-wise argmax predictions marked novel to the target prior.
+
+```text
+P(novel) = exp(b + δ) / (exp(b + δ) + Σ_k exp(z_k / τ))
 ```
 
-这是个**相对**量。鱼在 2 个候选类上是"五五开"，在 3 个上是"三三开"，
-**"分布摊平"这个特征在任何 K 下都成立**，所以迁移得稳。
+A common shift changes calibration and decisions while preserving the binary novelty ranking at that level. This is a transductive calibration step that uses the test images and estimates of the label prior. Related approaches include prior-shift correction (Saerens et al., 2002) and black-box shift estimation (Lipton et al., 2018).
 
----
+### 4.2 Controlled proxy experiment
 
-## 4. 修法：直推式先验匹配（`--transductive`）
+Use the subclass level to simulate a transfer from K_fit to K_apply known classes on labeled course training images. Run `phase1_starter.py kshift`. Raw results are in `runs/m1/kshift.csv`.
 
-### 4.1 想法
-
-**只动一个标量。** 拟合完 (τ, b) 之后，在测试集上二分搜索一个平移量 δ，
-让被判成 novel 的比例正好等于已知先验（超类 0.28 / 子类 0.79）。
-
-```
-P(novel) = e^(b+δ) / ( e^(b+δ) + Σ_k e^(z_k/τ) )
-```
-
-因为 softmax 只看分数之差，**"b 加 δ" 和 "所有已知类分数减 δ" 是同一件事**。
-
-关键点：**这一步不需要任何标签** —— 只是在数 11,180 张测试图里有多少张 argmax 落在 novel。
-而 K 偏移的症状恰好就是"判出来的比例不对"，比例不用标签就能数。
-测试图是题目给我们的，所以这是标准的直推式学习
-（prior shift correction，Saerens et al. 2002；BBSE，Lipton et al. 2018）。
-
-**它不改变排序。** 平移对每张图都一样，novelty 的先后顺序和 AUROC 分毫不动 ——
-它修的是校准，不是判别力。所以第 4.3 节那组检测器实验是必要的前提：
-只有先确认排序已经到顶，"光平移切点"才是剩下唯一能捡的东西。
-
-### 4.2 受控验证
-
-真实测试集没有标签，没法直接测 CE。所以在**子类层**复现同样的偏移：
-用 K_fit 个已知子类训练并拟合，再拿到 K_apply > K_fit 个已知子类的环境里用。
-`python phase1_starter.py kshift --data <数据目录>` 可复现，结果在 `runs/m1/kshift.csv`。
-
-| K_fit → K_apply | 真实新类率 | 直接迁移预测 | CE 直接 → 直推 | | 准确率 直接 → 直推 |
+| K_fit → K_apply | True novel share | Direct reject share | CE, direct → matched | CE change | Accuracy, direct → matched |
 | --- | --- | --- | --- | --- | --- |
-| 15 → 35 | 0.755 | 0.406 | 1.088 → 0.372 | **−66%** | 0.633 → **0.856** |
-| 15 → 70 | 0.504 | 0.133 | 1.430 → 0.555 | **−61%** | 0.589 → **0.795** |
+| 15 → 35 | 0.755 | 0.406 | 1.088 → 0.372 | −66% | 0.633 → 0.856 |
+| 15 → 70 | 0.504 | 0.133 | 1.430 → 0.555 | −61% | 0.589 → 0.795 |
 | 35 → 70 | 0.507 | 0.385 | 0.633 → 0.519 | −18% | 0.771 → 0.800 |
-| 55 → 70 | 0.505 | 0.515 | 0.531 → 0.533 | −0% | 0.797 → 0.795 |
-| 35 → 35（对照） | 0.749 | 0.714 | 0.420 → 0.396 | −6% | 0.839 → 0.848 |
-| 70 → 70（对照） | 0.505 | 0.587 | 0.530 → 0.519 | −2% | 0.800 → 0.800 |
+| 55 → 70 | 0.505 | 0.515 | 0.531 → 0.533 | <1% increase | 0.797 → 0.795 |
+| 35 → 35 (control) | 0.749 | 0.714 | 0.420 → 0.396 | −6% | 0.839 → 0.848 |
+| 70 → 70 (control) | 0.505 | 0.587 | 0.530 → 0.519 | −2% | 0.800 → 0.800 |
 
-**偏移越大救回来越多；没有偏移时它几乎什么都不做。**
-后面两行对照尤其重要 —— 它排除了"直推只是在无差别地调参"这个解释。
+The larger gains came when applying calibration at a substantially higher K. In this proxy experiment, matching uses the true novel share, so its gains reflect the benefit when the prior is available.
 
-![受控实验与真实测试集上的效果](figs/fig3_transductive.png)
+![Controlled prior matching and test rejection rates](figs/fig3_transductive.png)
 
-> **图 3** （a）同一个规则，直接迁移拟合好的横杆 vs 只平移它去匹配先验。
-> 虚线右边两组是 K 不变的对照。（b）真实测试集上，平移把 `bias` 的新超类率从 3.7% 拉到 27.1%。
-> 两者都落在期望的 28% 附近（没有正好 28% 是因为 `match_prior` 按每层 argmax 搜索，
-> 而写出硬标签时用的是 `decode()` 的联合 argmax，两者略有出入）。
+**Figure 3.** Panel (a) compares direct transfer with prior matching. The two rightmost groups preserve K. Panel (b) shows the shift from 3.7% to 27.1% novel-superclass predictions on the actual test inputs. The exported valid-pair decoder can differ from the per-level argmax used to match the prior.
 
-### 4.3 在真实测试集上
+### 4.3 Unlabeled test behavior
 
-```
-.venv/bin/python phase1_starter.py baseline ... --transductive
-```
+`phase1_starter.py baseline --transductive` writes an additional `*_tr` export.
 
-会额外写一份 `*_tr` 的提交。平移量本身就量化了每个规则偏得多远：
-
-| | 超类平移量 | 新超类率 平移前 → 后 | 子类平移量 | 新子类率 平移前 → 后 |
+| Method | Superclass shift | Superclass hard novel rate | Subclass shift | Subclass hard novel rate |
 | --- | --- | --- | --- | --- |
-| linear + **bias** | **+7.926** | 3.7% → 27.1% | −0.389 | 82.7% → 80.5% |
-| linear + msp | +0.536 | 25.7% → 27.2% | −0.357 | 86.8% → 84.0% |
-| zeroshot + bias | +2.104 | 19.6% → 27.8% | −1.595 | 94.9% → 79.4% |
-| zeroshot + msp | −0.315 | 29.9% → 27.0% | −0.813 | 95.8% → 82.6% |
+| Linear + bias | +7.926 | 3.7% → 27.1% | −0.389 | 82.7% → 80.5% |
+| Linear + MSP | +0.536 | 25.7% → 27.2% | −0.357 | 86.8% → 84.0% |
+| Zero-shot + bias | +2.104 | 19.6% → 27.8% | −1.595 | 94.9% → 79.4% |
+| Zero-shot + MSP | −0.315 | 29.9% → 27.0% | −0.813 | 95.8% → 82.6% |
 
-`bias` 需要 **+7.93** 才能回到正轨，`msp` 只要 **+0.54** —— 两个规则偏离程度差一个数量级，
-和第 3 节的机制解释完全一致。
+Linear bias required the largest adjustment at the superclass level. The test labels are unavailable, so these are prediction rates rather than accuracies.
 
-### 4.4 局限
+### 4.4 Limitations
 
-1. **完全依赖 0.28 / 0.79 这两个先验是对的。** 它们是从课程文档 baseline 那一行**反推**的，
-   不是官方给的。先验错了就会平移到错误的位置。图 2 的敏感度曲线就是这个风险的量化。
-2. **只修校准，不修判别力。** AUROC 平移前后相同。
-3. 四档 `*_tr` 提交和四档原版都要交，**谁赢是排行榜的问题**，我们无法先验判断。
+Matching depends on the credibility of the inferred priors. Hard rate matching can change accuracy and CE through the operating point, while its novelty AUROC stays fixed. The offline gains can vary when the actual novel distribution differs from the proxy.
 
-### 4.5 顺带的死路（已排除，别再试）
+### 4.5 Other novelty scores
 
-同一批缓存特征上测了别的 novelty 分数（子类层 AUROC，seed 0）：
+Subclass novelty AUROC on the same cached features, seed 0.
 
-| | zeroshot | linear |
+| Score | Zero-shot | Linear |
 | --- | --- | --- |
-| max logit | 0.744 | **0.893** |
-| **bias（我们的）= energy** | 0.723 | 0.891 |
+| Maximum logit | 0.744 | 0.893 |
+| Fitted bias / energy | 0.723 | 0.891 |
 | MSP | 0.718 | 0.860 |
-| kNN k=1（特征空间密度） | **0.755** | 0.755 |
+| 1-nearest-neighbor feature density | 0.755 | 0.755 |
 
-两个结论：
+Bias and energy induce the same ranking (Spearman 1.000000) for fixed temperature because the novel probability is monotone in negative logsumexp. The one-neighbor score performed worse than bias for the linear probe. This comparison covers the listed scores on one split.
 
-- **`bias` 和 energy score 的 Spearman = +1.000000，它们是同一个排序。**
-  `P(novel) = e^b / (e^b + Σe^{z/τ})` 对 `logsumexp(z/τ)` 单调 ——
-  也就是说 **proposal 引用的 [5]（Liu et al., Energy-based OOD）我们早就实现了**，只是没意识到。
-  这也顺带解释了为什么 `bias` 的 AUROC 高于 MSP：energy > MSP 是 OOD 文献里的已知结论。
-- kNN / 特征空间密度**明显更差**。**排序质量已经到顶，加检测器是浪费时间。**
+## 5. MSP control
 
----
-
-## 5. MSP 对照：在平模型里它和 `b` 几乎是同一个东西
-
-对测试集上两种规则给出的新颖度排序做比较：
-
-| | Spearman 相关 | 各取最可疑的 28%，重合度 |
+| Head | Test novelty rank correlation | Overlap among each rule's most-novel 28% |
 | --- | --- | --- |
-| zeroshot | +0.69 | 73.5% |
-| linear | **+0.98** | **94.0%** |
+| Zero-shot | +0.69 | 73.5% |
+| Linear | +0.98 | 94.0% |
 
-**这不是问题，是可以直接写进报告的一句话：**
+### 5.1 Ranking versus calibration
 
-> 在平模型 M1 上，拟合 novel 偏置与 MSP 的判定重合度达 94%（Spearman ρ = 0.98）。
-> 因此 M2/M3 相对 M1 的任何提升都**不能归因于 novelty 规则本身**，只能来自层级结构。
-
-这把"你怎么知道不是换了规则的功劳"这个质疑提前堵死了。
-
-### 5.1 更强的版本：超类层两者的排序**完全**相同
-
-| | Spearman（P(novel) 的排序） | novelty AUROC |
+| Level | Spearman correlation of novel probability | Novelty AUROC |
 | --- | --- | --- |
-| 超类，LOSO（K=2） | **1.000000** | 两者都是 0.9932 ± 0.0038 |
-| 超类，测试集（K=3） | 0.9966 | — |
-| 子类（K=75） | 0.8981 | bias 0.891 / msp 0.860 |
+| Superclass, LOSO (K=2) | 1.000000 | Both 0.9932 ± 0.0038 |
+| Superclass, test (K=3) | 0.9966 | — |
+| Subclass (K=75) | 0.8981 | Bias 0.891, MSP 0.860 |
 
-K=2 那一行不是巧合，是**数学必然**：sklearn 的二分类 logit 是对称的 `[-d/2, +d/2]`，
-于是 `logsumexp(z/τ)` 和 `max softmax` **都是 |d| 的严格单调函数**，排序必然一致。
-（概率值并不相同 —— 例如同一张图 bias 给 0.9767、msp 给 0.9963 —— 只是先后顺序一样。）
+The scikit-learn head's binary logits are symmetric, `[-d/2, +d/2]`. Both logsumexp and maximum softmax probability are monotone in |d|, so their induced novelty rankings agree. The probabilities still differ. On one example, bias and MSP give novelty probabilities 0.9767 and 0.9963.
 
-所以结论可以说得更重：
+### 5.2 Decision placement
 
-> **novelty 规则的函数形式几乎不影响排序，它影响的是校准。**
-> 真正的杠杆不是"用什么分数",而是"把切点放在哪"。
+![Flat, two-level, semantic, and shuffled hierarchies](figs/fig4_hierarchies.png)
 
-这正是第 4 节那个单标量平移能拿到 18–66% 的原因，也是第 4.5 节
-"换检测器是死路"的另一面。
+**Figure 4.** M1 has independent superclass and subclass heads. M2 has a root reject option and a local subclass reject option inside each known superclass. M3 adds intermediate snake and lizard branches. The shuffled control preserves hierarchy structure and group sizes while changing membership. The controlled hierarchy run applies the fitted bias to every model.
 
-### 5.2 两者真正分道扬镳的地方在**层级**
+## 6. Mistake severity
 
-`b` 可以长在树的每个节点上
-（根节点的 novel = "连这三类都不是"，reptile 节点的 novel = "是爬行动物但不是这 29 种"），
-MSP 只有一个全局阈值，没有"在哪一层拒绝"的概念。
+The phase-1 severity calculation forces a known subclass on seen examples and measures how far each wrong answer is from the true label on the shared two-level tree. The false-novel metric captures rejection of seen examples separately. Joint decoding can lock the subclass inside the selected superclass, so severity uses the marginal probabilities.
 
-![M1 / M2 / M3 与 shuffled 对照](figs/fig4_hierarchies.png)
-
-> **图 4** 四个模型的结构。M1 的两个头互不通气，子类头那**唯一一个** novel 把
-> "这是条鱼"和"这是没见过的狗品种"混为一谈，而两者的证据完全不同。
-> M2 按路径拆开：根节点的 novel 管"连这三类都不是"，超类节点的 novel 管
-> "是这一类但不是其中任何一种"，后者只需和 29 个对手比而不是 87 个。
-> M3 在超类内部再按 WordNet 分组，让没见过的响尾蛇和 4 种已知的蛇比，而不是和 29 种爬行动物比。
-> shuffled 对照保持树形、深度、组大小完全一致，只把组员随机打乱 ——
-> 用来区分"收益来自生物学语义"还是"收益只来自树变深了"。
-
----
-
-## 6. Mistake severity：两层树上已经没有改进空间
-
-severity 用**闭集强制选择**计算（丢掉 novel 列，必须从 87 个里选一个）。
-这是刻意的：novel 在树上没有位置，而且 `decode()` 会把子类锁进预测的超类里 ——
-把 novel 混进来会让 severity 跟着拒识阈值跑，而不是反映错误落在哪。
-
-| | 闭集准确率 | severity | 跨超类错误 | false-novel |
+| Head | Closed-set accuracy | Severity | Cross-superclass mistakes | False-novel rate |
 | --- | --- | --- | --- | --- |
-| zeroshot | 0.7032 | 1.0065 | **0.65%** | 0.813 |
-| linear | 0.9391 | 1.0054 | **0.54%** | 0.456 |
+| Zero-shot | 0.7032 | 1.0065 | 0.65% | 0.813 |
+| Linear | 0.9391 | 1.0054 | 0.54% | 0.456 |
 
-（两个 novelty 规则的这两列完全相同 —— 闭集预测本来就与 novelty 规则无关。这条算自洽性检查，过了。）
+Both novelty rules produced the same closed-set severity for each flat head. Independent superclass/subclass argmax labels were inconsistent on about 0.0–0.2% of images. A shared three-level tree adds sensitivity to whether mistakes stay within the snake or lizard groups.
 
-**跨超类的错误几乎不存在。** zero-shot 有 30% 的子类认错，却几乎总能保住正确的超类。
+## 7. Data checks
 
-结论有两面：
+- The 11,180 actual test files take precedence over the legacy example's 12,377 rows.
+- Train and test files are 64×64 RGB JPEGs without EXIF and have similar file-size distributions and sampled visual style. The inspection suggests both sets are generated. It does not establish identical feature distributions.
+- Reptile contains amphibians and triceratops in addition to reptiles. The linear bias probe predicted reptile on 39.5% of test images versus 24.2% for the zero-shot probe. Label availability limits attribution of this difference to false accepts.
 
-- **负面**：两层树上 severity 已经贴着地板（1.0 是理论下限），M2/M3 在"少犯大错"这件事上没有头寸可捡。
-  CLIP 特征本身就不越超类边界。**M2/M3 要赢，只可能赢在 novelty 决策那一侧。**
-- **正面**：这让 **M3 的 WordNet 分组更重要**了 —— 只有在超类*内部*分层
-  （猜错的蛇至少还是条蛇吗），severity 才有区分度。
-  `severity()` 已经预留 `group` 参数，分组定好传进去，就从 1/2 两档变成
-  1（同组）/ 2（同超类）/ 3（跨超类）三档。
+## 8. Figures
 
-另外，`decode()` 这个联合 argmax **基本没起作用**：
-两层各自取 argmax 时，层级冲突率只有 0.0–0.2%，两个头本来就一致。
-所以 M2 如果有好处，也不来自强制一致性。
+Run `.venv/bin/python make_figs.py` to create English-language PNGs and vector PDFs in `figs/`.
 
----
-
-## 7. 数据核查
-
-- 测试图 **11,180** 张，`example_test_predictions.csv` 的 12,377 行是旧版本遗留，
-  多出的 1,197 行没有对应图片。**提交文件按 11,180 行写。**
-- 训练图和测试图**同分布**：都是 64×64 RGB JPEG、无 EXIF、文件大小分布重合，
-  目视也是同一套生成风格。**测试图同样是生成的**，不存在 synthetic → real 域偏移。
-  测试集里肉眼就能看到鱼这类新超类样本。
-- reptile 超类实际混了两栖类（蛙、蝾螈）和三角龙 —— 它是个语义上的杂烩桶。
-  `linear + bias` 把测试集 39.5% 的图判成 reptile（zeroshot 只有 24.2%），
-  也就是说漏判的新类主要堆进了这个桶。类内越杂，边界越松，越容易变成 open-set 的垃圾桶。
-
----
-
-## 8. 图
-
-`.venv/bin/python make_figs.py` 重新生成。每张图都出 **PDF**（矢量，给 NeurIPS 模板用）
-和 PNG（给本文档内联），都在 `figs/`。文件名编号和本文档的图号一致：
-
-| 文件 | 文档位置 | 内容 |
+| File | Figure | Contents |
 | --- | --- | --- |
-| `fig1_threshold` | §3.2 图 1 | 间隙随 K 收缩的机制 + 测试集上的后果 |
-| `fig2_prior` | §3.3 图 2 | 先验敏感度，星号标出 est CE 的最低点 |
-| `fig3_transductive` | §4.2 图 3 | 受控 K 偏移实验 + 平移在真实测试集上的效果 |
-| `fig4_hierarchies` | §5 图 4 | M1 / M2 / M3 / shuffled 的结构 |
+| `fig1_threshold` | Figure 1 | Score separation as K changes and test rejection rates |
+| `fig2_prior` | Figure 2 | Prior sensitivity and estimated CE minima |
+| `fig3_transductive` | Figure 3 | Controlled K shift and the test effect of shifting the bias |
+| `fig4_hierarchies` | Figure 4 | M1, M2, M3, and the shuffled control |
 
-图里的标注一律用英文，因为报告是英文的，直接 `\includegraphics` 就能用。
+## 9. Reproduction
 
----
+Use the commands in [README.md](README.md). The committed feature cache and splits can be used without extraction. Phase-1 hard labels are in `runs/m1/test_pred_<method>[_msp][_tr].csv`. The corresponding probability arrays can be regenerated with the baseline command.
 
-## 9. 复现
+## 10. Submission budget
 
-```bash
-D=Released_Data_NNDL_2025
-.venv/bin/python phase1_starter.py extract  --data $D --train_dir $D/train_images --test_dir $D/test_images --out feats_c1
-.venv/bin/python phase1_starter.py splits   --data $D --out splits.json
-.venv/bin/python phase1_starter.py baseline --data $D --feats feats_c1 --splits splits.json --out runs/m1 --sweep --transductive
-.venv/bin/python phase1_starter.py kshift   --data $D --feats feats_c1 --splits splits.json --out runs/m1
-.venv/bin/python make_figs.py
-```
+### 10.1 Phase-1 candidate
 
-`feats_c1/` 和 `splits.json` 已经在仓库里，前两步可以跳过。
-baseline 默认两个规则都跑（约 1 分钟），`kshift` 约 3 分钟。
+The phase-1 plan selected linear + bias + hard prior matching (`linear_tr`). In the controlled transfer, matching helped most when K increased sharply. On the unlabeled test inputs, the matched linear bias and MSP hard superclass labels agreed 98.2% of the time. Linear bias led MSP on subclass novelty AUROC and led zero-shot bias on estimated subclass CE (0.365 vs. 0.678) and closed-set accuracy (0.939 vs. 0.703).
 
-提交文件：`runs/m1/test_pred_<method>[_msp][_tr].csv`，概率在同名的 `test_Psup_*.npy` /
-`test_Psub_*.npy`。
+### 10.2 Attempt allocation
 
----
-
-## 10. 提交预算：总共只有 5 次
-
-所以**不能靠排行榜做模型选择**。好在不需要 —— 下面的选择全部由离线证据定。
-
-### 10.1 该交哪一个：`linear` + `bias` + `_tr`
-
-| 候选 | 判断 | 依据 |
+| Attempt | Candidate | Purpose |
 | --- | --- | --- |
-| `_tr` vs 原版 | **要 `_tr`** | §4.2 的受控实验：有 K 偏移时 CE 降 18–66%，无偏移时几乎不动。没有任何证据支持不校准的版本 |
-| bias vs msp（超类） | **打平** | §5.1：LOSO 下排序完全相同（Spearman = 1.0），测试集 0.9966。校准被 `_tr` 拉齐后，两者硬标签一致率 98.2% |
-| bias vs msp（子类） | **bias 赢** | AUROC 0.891 vs 0.860。bias = energy score，energy > MSP 也是 OOD 文献的已知结论 |
-| zeroshot vs linear | **linear 赢** | est_sub_ce 0.365 vs 0.678，闭集准确率 0.939 vs 0.703 |
+| 1 | Phase-1 linear matched M1 | Establish an anchor and estimate novelty priors if the breakdown is shown |
+| 2–4 | Model selected using the completed hierarchy runs | Evaluate the strongest candidates |
+| 5 | Reserve | Address what the initial results reveal |
 
-**所以 `bias` 弱占优，`msp` 没有任何一项严格更好。零次试错就能定。**
+### 10.3 Recovering the novelty prior
 
-### 10.2 五次怎么花
+If overall, seen, and novel accuracy use the same test partition, then
 
-| # | 时机 | 交什么 | 为了什么 |
-| --- | --- | --- | --- |
-| 1 | 排行榜一开 | M1 (`linear_tr`) | **反推真实的新类比例**，见下 |
-| 2–4 | M2/M3 做完 | 三者里最好的，必要时各一次 | 主结果 |
-| 5 | 留着 | — | 应急 |
-
-### 10.3 第 1 次提交的真正目的不是刷分，是**反推先验**
-
-整个项目最大的未量化风险，是 0.28 / 0.79 这两个数 —— 它们是我们从课程文档
-baseline 那一行**反推**的，不是官方给的。而直推式平移的目标值、`est_*` 的加权、
-先验扫描的参考线，**全都建立在它们之上**。
-
-排行榜的 sub-metrics 会分别报 overall / seen / unseen 准确率。只要拿到这三个数，
-就能用当初推 0.28 的同一个式子把真实比例解出来：
-
-```
-overall = (1-p)·seen + p·unseen   =>   p = (overall - seen) / (unseen - seen)
+```text
+overall = (1 - p) * seen + p * novel
+p = (overall - seen) / (novel - seen)
 ```
 
-**一次提交，把整个项目最大的假设变成已知量。** 拿到真实的 p 之后：
-重跑 `--sup_prior / --sub_prior`、重算 `est_*`、把直推的目标值换掉，
-后面 M2/M3 的所有结论都站在实测的先验上。
+Apply the equation separately at each label level. Rounded leaderboard numbers give an approximate prior. The estimate becomes unstable when seen and novel accuracy are close. Update the offline weighting and calibration targets using the separately inferred rates.
 
-（前提是排行榜确实分报 seen / unseen。如果只给 overall，这招失效，
-那第 1 次就当普通的锚点用。）
+## 11. Controlled hierarchy comparison
+
+The four models use the same frozen features, text-initialized cosine heads, mild anchoring to the initial text prototypes, and fitted novel-logit rule. Every subclass validation image is scored using calibration fitted on the other half of the validation set. Halves are stratified by the original subclass and share the same underlying training split. For root novelty, held-superclass metrics fit calibration on the other LOSO folds and exclude overlapping validation image IDs. Root CE is shared by the matched models, although valid-pair decoding can change superclass accuracy. The class fraction of held-out subclasses is 12/87. Their image fraction on the shared validation split is 47.15%. The pooled LOSO calibration novelty share is 71.45%, reflecting how those folds are constructed.
+
+### Shared three-seed comparison
+
+Each row uses adjustment toward the inferred test priors. Reported accuracy and CE estimates reweight the offline seen and novel components. Subclass novelty metrics use held-out subclasses of known superclasses.
+
+| Model | Estimated subclass CE ↓ | Estimated subclass accuracy ↑ | Seen subclass accuracy ↑ | Novel subclass accuracy ↑ |
+| --- | ---: | ---: | ---: | ---: |
+| M1, matched cosine head | 0.3709 | 86.87% | 55.51% | 95.20% |
+| M2 | 0.3569 | 86.10% | 63.45% | 92.12% |
+| M3 | 0.3409 | 85.82% | 67.51% | 90.69% |
+| M3 shuffled | 0.4072 | 84.55% | 60.95% | 90.83% |
+| Equal M2/M3 blend | 0.3357 | 86.84% | 65.51% | 92.51% |
+
+Raw-to-adjusted estimated subclass CE falls from 0.4560 to 0.3569 for M2 and from 0.4503 to 0.3409 for M3. The adjustment raises estimated accuracy by favoring accurate novel rejection, at the cost of some seen accuracy. At the superclass level, shared-split estimated CE moves from 0.0458 to 0.0538. The novelty shift works differently at the two levels.
+
+### Alternate held-out subclasses and blend
+
+Each alternate set leaves out different subclasses from the shared set, preserves four held-out subclasses per superclass, and keeps the snake/lizard/direct allocation fixed. Each set uses the same three image-split seeds across models. The shuffled control preserves the seen and held-out membership counts for every branch. It uses shuffle seed 15 on the shared split and 101–103 on the corresponding alternate sets.
+
+| Holdout | M1 CE | M2 CE | M3 CE | Shuffled M3 CE | Equal M2/M3 blend CE |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Shared | 0.3709 | 0.3569 | 0.3409 | 0.4072 | 0.3357 |
+| 101 | 0.5422 | 0.5166 | 0.4647 | 0.4504 | 0.4678 |
+| 102 | 0.4542 | 0.4565 | 0.4519 | 0.4677 | 0.4427 |
+| 103 | 0.5211 | 0.4609 | 0.4735 | 0.4878 | 0.4600 |
+| Mean of the four sets | 0.4721 | 0.4477 | 0.4327 | 0.4533 | 0.4265 |
+
+M3 has lower estimated subclass CE than the shuffled tree on three of four sets. On the shared split, M3 raises seen subclass accuracy by 6.56 points over the shuffle and lowers estimated subclass CE by 0.0663. The advantage varies with the identity of the held-out classes. The equal-weight blend gives the lowest mean estimated subclass CE and beats M3 on three of the four sets. These are follow-up checks on the same course training release, with overlapping examples across the alternate sets.
+
+Regenerate alternate splits with `phase1_starter.py splits --data "$D" --out <split.json> --held <IDs>`. Run `hierarchy.py --data "$D" --splits <split.json> --shuffle-seed <seed> --validation-only --blend`.
+
+| Alternate set and shuffle seed | Held-out subclass IDs |
+| --- | --- |
+| 101 | 82 24 60 19 36 37 21 23 44 39 3 72 |
+| 102 | 11 51 42 26 18 45 79 7 81 48 72 55 |
+| 103 | 16 20 40 6 32 62 22 53 76 66 55 61 |
+
+### Test candidate
+
+Use `m2_m3_mean_match` as the blended candidate for subclass CE. It averages two coherent tree outputs, keeps the shared root probabilities, and uses unlabeled test-batch matching to make the average novel probabilities 28% and 79%. The alternative odds correction `m2_m3_prior` predicts approximately 16% novel superclasses on the test inputs, suggesting remaining class-count shift. The offline comparison supports the blend under the odds correction. The mean-matched export is a deployment choice whose labeled test performance still needs measurement.
+
+For a superclass-accuracy experiment, focus on the root head. M2, M3, and their blend share that head. A reasonable next test is to compare a finer-patch frozen ViT-B/16 with ViT-B/32 using the same known-class calibration setup and held-out sets. Preserve the ViT-B/32 comparison for the report.
