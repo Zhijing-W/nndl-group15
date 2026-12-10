@@ -43,7 +43,7 @@
       没有 synthetic → real 域偏移；测试集里肉眼就能看到鱼这类 novel 超类。
 - [x] 建 GitHub 仓库：<https://github.com/Zhijing-W/nndl-group15>（私有）。
       `feats_c1/`（18 MB）和 `splits.json` **直接提交进了仓库**，不走 Drive，Shun `git pull` 即可。
-      还差：邀请 Shun（需要他的 GitHub 用户名）。
+      已邀请 Shun（`yanshun1111`，write 权限），等他接受邀请。
 - [ ] 排行榜一开放，就提交 `runs/m1/test_pred_linear.csv`，概率在 `test_Psup_*.npy` / `test_Psub_*.npy`
       （还没开放）
 
