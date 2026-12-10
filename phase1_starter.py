@@ -8,7 +8,9 @@ Sub-commands
   baseline  zero-shot CLIP and a flat linear probe (M1, sklearn reference) on the cached
             features; fit novel bias b and temperature tau per level (Eq. 1, flat case);
             print validation metrics and an *estimated leaderboard score*; write a test
-            submission. With --sweep, also run the prior-shift sweep.
+            submission. With --sweep, also run the prior-shift sweep. --rules picks the
+            novelty rule: 'bias' (Eq. 1) and/or 'msp' (max-softmax control, Hendrycks &
+            Gimpel 2017). Metrics include mistake severity (Bertinetto et al. 2020).
 
 Interface for other models (M2/M3, adapters): return P_sup (N, 4) and P_sub (N, 88),
 columns ordered as superclass_mapping.csv / subclass_mapping.csv, novel = 3 / 87.
@@ -253,6 +255,70 @@ def fit_tau_b(z, target, novel_prior):
     return 1.0 / a, b
 
 
+def _softplus(x):
+    return np.logaddexp(0.0, x)
+
+
+def fit_msp(z, target, novel_prior, inits=((8.0, -4.0), (4.0, -1.0), (16.0, -8.0))):
+    """MSP rule (Hendrycks & Gimpel, ICLR 2017), made probabilistic so CE can score it.
+    q = softmax(z / tau) over the KNOWN classes only; the novelty score is the maximum softmax
+    probability m = max_k q_k, and a logistic map turns it into a known-class probability
+    p = sigmoid(a * m + c), so P(k) = p * q_k and P(novel) = 1 - p.
+    Fitted on the same data with the same image-level prior weighting as fit_tau_b, so the two
+    rules differ ONLY in the form of the novelty decision. Returns (tau, a, c).
+    Unlike fit_tau_b this loss is not convex, hence the restarts."""
+    from scipy.optimize import minimize
+    N, K = z.shape
+    nov = target == K
+    frac = nov.mean()
+    assert 0 < frac < 1, "need both seen and novel samples to fit the MSP map"
+    w = np.where(nov, novel_prior / frac, (1 - novel_prior) / (1 - frac))
+    rows = np.arange(N)
+    tgt = np.minimum(target, K - 1)
+
+    def f(theta):
+        alpha, a, c = theta
+        l = alpha * z
+        l = l - l.max(1, keepdims=True)
+        e = np.exp(l)
+        q = e / e.sum(1, keepdims=True)
+        x = a * q.max(1) + c  # logit of "this image belongs to a known class"
+        logp = np.where(nov, -_softplus(x),
+                        -_softplus(-x) + np.log(np.clip(q[rows, tgt], 1e-12, None)))
+        return -(w * logp).mean()
+
+    best = None
+    for a0, c0 in inits:
+        r = minimize(f, x0=[1.0, a0, c0], method="L-BFGS-B",
+                     bounds=[(1e-6, 1e3), (-1e3, 1e3), (-1e3, 1e3)])
+        if best is None or r.fun < best.fun:
+            best = r
+    alpha, a, c = best.x
+    return 1.0 / alpha, a, c
+
+
+def apply_msp(z, tau, a, c):
+    """(N, K) known-class logits -> (N, K+1), last column = novel."""
+    l = z / tau
+    l = l - l.max(1, keepdims=True)
+    e = np.exp(l)
+    q = e / e.sum(1, keepdims=True)
+    p = 1.0 / (1.0 + np.exp(-(a * q.max(1) + c)))
+    return np.concatenate([p[:, None] * q, (1 - p)[:, None]], 1)
+
+
+RULES = ("bias", "msp")
+
+
+def fit_novelty(rule, z, target, novel_prior):
+    """Fit the chosen novelty rule; returns a parameter tuple for apply_novelty."""
+    return fit_tau_b(z, target, novel_prior) if rule == "bias" else fit_msp(z, target, novel_prior)
+
+
+def apply_novelty(rule, z, params):
+    return softmax_with_novel(z, *params) if rule == "bias" else apply_msp(z, *params)
+
+
 def head_scores(method, Xtr, ytr, X, classes, text, scale, C):
     """Logits (N, len(classes)) for the given known classes."""
     if method == "zeroshot":
@@ -294,6 +360,43 @@ def _ce(P, y):
     return float(-np.log(np.clip(P[np.arange(len(y)), y], 1e-12, None)).mean()) if len(y) else float("nan")
 
 
+def severity(P_sub, y_sub, parent, group=None):
+    """Mistake severity (Bertinetto et al., CVPR 2020): how FAR a wrong subclass is from the
+    truth, not merely how often we are wrong. Distance = height of the lowest common ancestor
+    of the predicted and the true leaf; averaged over mistakes, so lower is better.
+
+    Measured CLOSED-SET: the novel column is dropped and the model must name one of the 87
+    subclasses. That is deliberate. 'novel' has no position in the tree, and keeping it in
+    would make severity move with the rejection threshold instead of with where the errors
+    land -- and joint decode() pins the subclass inside the predicted superclass, which drives
+    severity to a constant. Forced choice isolates the part of the behaviour the hierarchy is
+    supposed to change. The rejection side is reported separately as sub_false_novel.
+
+    One FIXED yardstick scores every model, flat or tree; scoring a deeper model on its own
+    deeper tree would not be comparable. Without `group` the tree is root -> superclass ->
+    subclass, so severity is 1 (right superclass) or 2 (wrong superclass). Pass `group`
+    (one WordNet group id per subclass) once M3's grouping exists and it becomes
+    1 (same group) / 2 (same superclass) / 3 (different superclass).
+    """
+    seen = y_sub != NOVEL_SUB
+    out = {"sub_false_novel": float((P_sub[seen].argmax(1) == NOVEL_SUB).mean()) if seen.any()
+           else float("nan")}
+    pred = P_sub[:, :N_SUB].argmax(1)  # forced choice among the 87 known subclasses
+    out["sub_acc_closed"] = float((pred[seen] == y_sub[seen]).mean()) if seen.any() else float("nan")
+    wrong = seen & (pred != y_sub)
+    if wrong.any():
+        pw, yw = pred[wrong], y_sub[wrong]
+        same_sup = parent[pw] == parent[yw]
+        if group is None:
+            lca = np.where(same_sup, 1.0, 2.0)
+        else:
+            group = np.asarray(group)
+            lca = np.where(group[pw] == group[yw], 1.0, np.where(same_sup, 2.0, 3.0))
+        out["sub_severity"] = float(lca.mean())
+        out["sub_sev_cross_super"] = float((~same_sup).mean())
+    return out
+
+
 def report(P_sup, P_sub, y_sup, y_sub, parent):
     """Leaderboard-style metrics on one labelled set. Like the leaderboard: accuracy overall /
     seen / novel per level, CE per level over ALL images (plus seen / novel parts)."""
@@ -309,6 +412,7 @@ def report(P_sup, P_sub, y_sup, y_sub, parent):
     nov = y_sub == NOVEL_SUB
     if nov.any() and (~nov).any():
         r["sub_novel_auroc"] = float(roc_auc_score(nov, P_sub[:, NOVEL_SUB]))
+    r.update(severity(P_sub, y_sub, parent))
     return r
 
 
@@ -364,7 +468,7 @@ def compute_scores(method, a, X, y_sup, y_sub, Xte, t_sub, t_sup, scale, sp):
     return per_seed, test, known_sub
 
 
-def fit_root(loso_Z, loso_T, prior):
+def fit_root(loso_Z, loso_T, prior, rule="bias"):
     """Root novel option from leave-one-superclass-out folds (held-out SUBclasses cannot fit it:
     their superclass is still known). Returns (tau, b) fit on all folds, plus novel-superclass
     metrics cross-validated over folds (fit on two, test on the third).
@@ -372,40 +476,41 @@ def fit_root(loso_Z, loso_T, prior):
     ce_sum, hit, n = 0.0, 0, 0
     for k in range(N_SUPER):
         o = [j for j in range(N_SUPER) if j != k]
-        tau, b = fit_tau_b(np.concatenate([loso_Z[j] for j in o]), np.concatenate([loso_T[j] for j in o]), prior)
-        P = softmax_with_novel(loso_Z[k], tau, b)
+        par = fit_novelty(rule, np.concatenate([loso_Z[j] for j in o]),
+                          np.concatenate([loso_T[j] for j in o]), prior)
+        P = apply_novelty(rule, loso_Z[k], par)
         m = loso_T[k] == P.shape[1] - 1
         ce_sum += -np.log(np.clip(P[m, -1], 1e-12, None)).sum()
         hit += int((P[m].argmax(1) == P.shape[1] - 1).sum())
         n += int(m.sum())
-    tau, b = fit_tau_b(np.concatenate(loso_Z), np.concatenate(loso_T), prior)
-    return tau, b, {"sup_acc_novel_loso": hit / n, "sup_ce_novel_loso": ce_sum / n}
+    par = fit_novelty(rule, np.concatenate(loso_Z), np.concatenate(loso_T), prior)
+    return par, {"sup_acc_novel_loso": hit / n, "sup_ce_novel_loso": ce_sum / n}
 
 
-def evaluate(per_seed, test, known_sub, y_sup, parent, sup_prior, sub_prior):
+def evaluate(per_seed, test, known_sub, y_sup, parent, sup_prior, sub_prior, rule="bias"):
     metrics, fits = [], []
     for d in per_seed:
-        tau_r, b_r, loso_m = fit_root(d["loso_Z"], d["loso_T"], sup_prior)
-        tau_s, b_s = fit_tau_b(d["z_sub"], d["tgt_sub"], sub_prior)
-        P_sup = softmax_with_novel(d["z_sup"], tau_r, b_r)
-        P_sub = expand(softmax_with_novel(d["z_sub"], tau_s, b_s), known_sub, N_SUB)
+        par_r, loso_m = fit_root(d["loso_Z"], d["loso_T"], sup_prior, rule)
+        par_s = fit_novelty(rule, d["z_sub"], d["tgt_sub"], sub_prior)
+        P_sup = apply_novelty(rule, d["z_sup"], par_r)
+        P_sub = expand(apply_novelty(rule, d["z_sub"], par_s), known_sub, N_SUB)
         r = report(P_sup, P_sub, y_sup[d["va"]], d["y_sub_val"], parent)
         r.update(loso_m)
         r.update(estimate_lb(r))
-        r.update(seed=d["seed"], tau_sup=tau_r, b_sup=b_r, tau_sub=tau_s, b_sub=b_s)
+        r.update(seed=d["seed"], rule=rule,
+                 fit_sup=np.round(par_r, 4).tolist(), fit_sub=np.round(par_s, 4).tolist())
         metrics.append(r)
-        fits.append((tau_r, b_r, tau_s, b_s))
-    # Test: heads retrained on all training data; (tau, b) from the first seed.
-    # Caveat: b_sub was fitted with fewer known subclasses (87 - 12) than at test time (87).
-    tau_r, b_r, tau_s, b_s = fits[0]
-    P_sup = softmax_with_novel(test["z_sup"], tau_r, b_r)
-    P_sub = softmax_with_novel(test["z_sub"], tau_s, b_s)
-    return metrics, P_sup, P_sub
+        fits.append((par_r, par_s))
+    # Test: heads retrained on all training data; novelty params from the first seed.
+    # Caveat: the subclass rule was fitted with fewer known subclasses (87 - 12) than at test time (87).
+    par_r, par_s = fits[0]
+    return metrics, apply_novelty(rule, test["z_sup"], par_r), apply_novelty(rule, test["z_sub"], par_s)
 
 
 SHOW = ["est_sup_acc", "est_sup_ce", "est_sub_acc", "est_sub_ce",
         "sup_acc_seen", "sup_acc_novel_loso", "sup_ce_seen", "sup_ce_novel_loso",
-        "sub_acc_seen", "sub_acc_novel", "sub_ce_seen", "sub_ce_novel", "sub_novel_auroc"]
+        "sub_acc_seen", "sub_acc_novel", "sub_ce_seen", "sub_ce_novel", "sub_novel_auroc",
+        "sub_acc_closed", "sub_severity", "sub_sev_cross_super", "sub_false_novel"]
 
 
 def cmd_baseline(a):
@@ -421,33 +526,37 @@ def cmd_baseline(a):
           "sub acc 13.10 (seen 60.75 / novel 0.24), CE 4.44")
     for method in a.methods:
         per_seed, test, known_sub = compute_scores(method, a, X, y_sup, y_sub, Xte, t_sub, t_sup, scale, sp)
-        metrics, P_sup, P_sub = evaluate(per_seed, test, known_sub, y_sup, parent, a.sup_prior, a.sub_prior)
-        df = pd.DataFrame(metrics)
-        summary[method] = {k: (float(df[k].mean()), float(df[k].std(ddof=0))) for k in SHOW if k in df}
-        print(f"\n== {method}  (fit priors sup={a.sup_prior}, sub={a.sub_prior}; "
-              f"mean ± std over seeds {list(sp['seeds'])})")
-        print("  est_* = validation parts re-weighted to the test mix -> compare with the doc's baseline")
-        for k in SHOW:
-            if k in df:
-                print(f"  {k:20s} {df[k].mean():.4f} ± {df[k].std(ddof=0):.4f}")
-        ps, pc = decode(P_sup, P_sub, parent)
-        pd.DataFrame({"image": names, "superclass_index": ps, "subclass_index": pc}).to_csv(
-            os.path.join(a.out, f"test_pred_{method}.csv"), index=False)
-        np.save(os.path.join(a.out, f"test_Psup_{method}.npy"), P_sup)  # (N, 4) for the CE metric
-        np.save(os.path.join(a.out, f"test_Psub_{method}.npy"), P_sub)  # (N, 88)
-        print(f"  test: predicted novel super {np.mean(ps == NOVEL_SUPER):.1%} (expected ~{TEST_PRIOR['sup']:.0%}), "
-              f"novel sub {np.mean(pc == NOVEL_SUB):.1%} (expected ~{TEST_PRIOR['sub']:.0%})")
-        if a.sweep:
-            rows = []
-            for p in np.round(np.arange(0.1, 0.91, 0.1), 2):
-                m, _, _ = evaluate(per_seed, test, known_sub, y_sup, parent, p, p)
-                d = pd.DataFrame(m)
-                rows.append({"fit_prior": p, **{k: float(d[k].mean()) for k in SHOW if k in d}})
-            sw = pd.DataFrame(rows)
-            sw.to_csv(os.path.join(a.out, f"prior_sweep_{method}.csv"), index=False)
-            print(f"  prior sweep (both levels fit with the same prior p):")
-            print(sw[["fit_prior", "sup_ce_seen", "sup_ce_novel_loso", "est_sup_ce",
-                      "sub_ce_seen", "sub_ce_novel", "est_sub_ce"]].round(3).to_string(index=False))
+        for rule in a.rules:
+            # 'bias' keeps the plain file names so earlier paths stay valid.
+            tag = method if rule == "bias" else f"{method}_{rule}"
+            metrics, P_sup, P_sub = evaluate(per_seed, test, known_sub, y_sup, parent,
+                                             a.sup_prior, a.sub_prior, rule)
+            df = pd.DataFrame(metrics)
+            summary[tag] = {k: (float(df[k].mean()), float(df[k].std(ddof=0))) for k in SHOW if k in df}
+            print(f"\n== {method} / novelty rule: {rule}  (fit priors sup={a.sup_prior}, "
+                  f"sub={a.sub_prior}; mean ± std over seeds {list(sp['seeds'])})")
+            print("  est_* = validation parts re-weighted to the test mix -> compare with the doc's baseline")
+            for k in SHOW:
+                if k in df:
+                    print(f"  {k:20s} {df[k].mean():.4f} ± {df[k].std(ddof=0):.4f}")
+            ps, pc = decode(P_sup, P_sub, parent)
+            pd.DataFrame({"image": names, "superclass_index": ps, "subclass_index": pc}).to_csv(
+                os.path.join(a.out, f"test_pred_{tag}.csv"), index=False)
+            np.save(os.path.join(a.out, f"test_Psup_{tag}.npy"), P_sup)  # (N, 4) for the CE metric
+            np.save(os.path.join(a.out, f"test_Psub_{tag}.npy"), P_sub)  # (N, 88)
+            print(f"  test: predicted novel super {np.mean(ps == NOVEL_SUPER):.1%} (expected ~{TEST_PRIOR['sup']:.0%}), "
+                  f"novel sub {np.mean(pc == NOVEL_SUB):.1%} (expected ~{TEST_PRIOR['sub']:.0%})")
+            if a.sweep:
+                rows = []
+                for p in np.round(np.arange(0.1, 0.91, 0.1), 2):
+                    m, _, _ = evaluate(per_seed, test, known_sub, y_sup, parent, p, p, rule)
+                    d = pd.DataFrame(m)
+                    rows.append({"fit_prior": p, **{k: float(d[k].mean()) for k in SHOW if k in d}})
+                sw = pd.DataFrame(rows)
+                sw.to_csv(os.path.join(a.out, f"prior_sweep_{tag}.csv"), index=False)
+                print(f"  prior sweep (both levels fit with the same prior p):")
+                print(sw[["fit_prior", "sup_ce_seen", "sup_ce_novel_loso", "est_sup_ce",
+                          "sub_ce_seen", "sub_ce_novel", "est_sub_ce"]].round(3).to_string(index=False))
     json.dump(summary, open(os.path.join(a.out, "val_metrics.json"), "w"), indent=1)
 
 
@@ -476,6 +585,8 @@ def main():
     b.add_argument("--splits", help="splits.json from the 'splits' command (recommended)")
     b.add_argument("--out", default="runs/m1")
     b.add_argument("--methods", nargs="+", default=["zeroshot", "linear"])
+    b.add_argument("--rules", nargs="+", default=list(RULES), choices=list(RULES),
+                   help="novelty rule: 'bias' = fitted novel logit (Eq. 1), 'msp' = max-softmax control")
     b.add_argument("--C", type=float, default=10.0, help="inverse L2 strength of the linear probe")
     b.add_argument("--sub_prior", type=float, default=TEST_PRIOR["sub"], help="novel share used to fit b_sub")
     b.add_argument("--sup_prior", type=float, default=TEST_PRIOR["sup"], help="novel share used to fit b_sup")

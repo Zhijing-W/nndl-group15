@@ -44,6 +44,32 @@ Mac 上 `extract` 用默认 `--workers 0` 最稳；整轮（6288 train + 11180 t
 模型输出统一为 `P_sup` (N, 4) 和 `P_sub` (N, 88)，列顺序同 mapping 文件（novel = 3 / 87）。
 打分一律用 `phase1_starter.py` 里的 `report()` 和 `estimate_lb()`，保证可比。
 
+## Novelty 规则与 severity
+
+`baseline --rules` 选 novelty 规则，两个规则**在同一份数据、同一个按先验加权的目标上拟合**，
+只有决策形式不同，所以差异可以归因到规则本身：
+
+- `bias`（默认，proposal 公式 1）：给 novel 塞一个固定 logit `b`，和已知类一起过 softmax；拟合 (τ, b)。
+- `msp`（对照，Hendrycks & Gimpel 2017）：只在已知类上算 softmax，取最大概率 m 当新颖度分数，
+  再用 `sigmoid(a·m + c)` 映射成"属于已知类"的概率。拟合 (τ, a, c)。因为比赛算交叉熵，
+  纯阈值版的 MSP 给不出概率，所以套了这层 logistic 映射。
+
+输出文件名：`bias` 不加后缀（`test_pred_linear.csv`），其余加规则名（`test_pred_linear_msp.csv`）。
+
+`report()` 另外给出 mistake severity（Bertinetto et al. 2020）：
+
+| 指标 | 含义 |
+| --- | --- |
+| `sub_acc_closed` | 闭集强制选择（丢掉 novel 列，必须从 87 个里选一个）的 top-1 准确率 |
+| `sub_severity` | 答错时，预测与真值在标签树上最近公共祖先的高度；1 = 超类对了，2 = 超类也错 |
+| `sub_sev_cross_super` | 错误中跨超类的比例 |
+| `sub_false_novel` | 真值是已知类、却被判成 novel 的比例 |
+
+severity 刻意用**闭集**预测来算：novel 在树上没有位置，而且 `decode()` 会把子类锁进预测的超类里，
+把 novel 混进来会让 severity 跟着拒识阈值跑，而不是反映错误落在哪。拒识那一面由 `sub_false_novel` 单独报。
+所有模型用**同一棵评测树**，否则层数更深的模型会占便宜。`severity()` 预留了 `group` 参数，
+M3 的 WordNet 分组做好后传进去，就从 1/2 两档变成 1（同组）/ 2（同超类）/ 3（跨超类）三档。
+
 ## 数据事实（已核对）
 
 - 训练图 6288 张（`0.jpg`–`6287.jpg` 连续），测试图 **11180** 张（`0.jpg`–`11179.jpg` 连续）。

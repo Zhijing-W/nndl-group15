@@ -48,7 +48,14 @@
       （还没开放）
 
 阶段 2（12/11–12/12）
+- [x] MSP 对照（`--rules msp`）和 mistake severity 都加进 `phase1_starter.py` 了，
+      补上 proposal 承诺但原计划漏掉的两项。用法见 README。
+- [ ] 还欠 proposal 的：两阶段 logistic 校准器（`msp` 规则已经用了 logistic 映射，
+      但 proposal 要的是在 max cosine 上估 a 和 b_s 的版本）、CLIP-Adapter。
+      LoRA 已砍。时间不够就写进 limitations，别硬塞。
 - [ ] 把 Shun 的 M1/M2/M3/shuffled 输出都用同一个计分器跑 3 个 seed，填进结果总表
+- [ ] M3 的 WordNet 分组定好后，传给 `severity(..., group=...)`，severity 才有区分度
+      （两层树上跨超类错误只有 0.5%，几乎没有头寸）
 - [ ] 先验敏感度图：`prior_sweep_*.csv` → 横轴是拟合时用的先验，纵轴是 seen CE / novel CE / est CE
 - [ ] 有时间再做：`--crops 5` 提特征，对比 M1
 
@@ -58,6 +65,15 @@
 - 脚本里的 M1 是 sklearn 逻辑回归，只当参照；主表里的 M1 用 Shun 的 PyTorch 版本（文本向量初始化，公式 3），这样和 M2 公平比较。
 - `est_*` 是把验证集的 seen / novel 部分按测试集比例重新加权得到的估计值，用来和 baseline 比。子类的 novel 部分只包含已知超类下的新子类。
 - reptile 超类里其实也有两栖类（蛙、蝾螈）和三角龙。
+- **MSP 对照的关键发现**：验证集上 `bias` 明显赢（est_sup_ce 0.098 vs 0.369），
+  但**真实测试集上反过来** —— `msp` 判了 25.7% 是 novel 超类（期望 28%，很准），
+  `bias` 只判了 3.7%。说明 LOSO 拟合出来的绝对门槛 b 迁移不过去，
+  而 MSP 这种相对量（最大 softmax 概率）对"已知超类从 2 个变 3 个"这个偏移更稳健。
+  到底谁赢要等排行榜，但这个矛盾本身就是 Analysis 的好材料。
+- **severity 的关键发现**：闭集强制选择下，跨超类的错误只占 0.5–0.7%
+  （zero-shot 子类准确率才 70% 也一样）。CLIP 特征本身就几乎不越超类边界，
+  所以两层树上 severity 没有改进空间，M2/M3 的收益只可能来自 novelty 决策。
+  要让 severity 有区分度，必须上 M3 的 WordNet 分组（同组 / 同超类 / 跨超类三档）。
 - **阶段 1 的关键发现**：linear probe 在测试集上只把 3.7% 判成 novel 超类（期望 ~28%），
   而 zero-shot 判了 19.6%。多出来的 novel 图主要被塞进了 reptile（linear 39.5% vs zero-shot 24.2%）——
   reptile 本来就是个杂烩桶，成了 open-set 的垃圾桶。LOSO 拟合出来的 b_sup 迁移到真实测试集时明显不够：
