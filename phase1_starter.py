@@ -437,7 +437,7 @@ def severity(P_sub, y_sub, parent, group=None):
     return out
 
 
-def report(P_sup, P_sub, y_sup, y_sub, parent):
+def report(P_sup, P_sub, y_sup, y_sub, parent, group=None):
     """Leaderboard-style metrics on one labelled set. Like the leaderboard: accuracy overall /
     seen / novel per level, CE per level over ALL images (plus seen / novel parts)."""
     from sklearn.metrics import roc_auc_score
@@ -452,15 +452,15 @@ def report(P_sup, P_sub, y_sup, y_sub, parent):
     nov = y_sub == NOVEL_SUB
     if nov.any() and (~nov).any():
         r["sub_novel_auroc"] = float(roc_auc_score(nov, P_sub[:, NOVEL_SUB]))
-    r.update(severity(P_sub, y_sub, parent))
+    r.update(severity(P_sub, y_sub, parent, group=group))
     return r
 
 
-def estimate_lb(r):
+def estimate_lb(r, priors=TEST_PRIOR):
     """Estimated leaderboard numbers: re-weight seen / novel parts to the TEST mix.
     Superclass novel part comes from the cross-validated LOSO folds.
     Caveat: subclass 'novel' here covers held-out subclasses of KNOWN superclasses only."""
-    ps, pu = TEST_PRIOR["sup"], TEST_PRIOR["sub"]
+    ps, pu = priors["sup"], priors["sub"]
     return {
         "est_sup_acc": (1 - ps) * r["sup_acc_seen"] + ps * r["sup_acc_novel_loso"],
         "est_sup_ce": (1 - ps) * r["sup_ce_seen"] + ps * r["sup_ce_novel_loso"],

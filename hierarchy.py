@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""Train M1, M2, M3, and the shuffled M3 control on the shared frozen CLIP cache."""
+
+import argparse
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import torch
+import torch.nn.functional as F
+from scipy.special import logit, softmax
+from sklearn.model_selection import StratifiedKFold
+
+from phase1_starter import (
+    N_SUB, N_SUPER, NOVEL_SUB, NOVEL_SUPER, SUPER_NAMES, TEST_PRIOR,
+    apply_novelty, decode, estimate_lb, fit_novelty, load_feats, load_meta, load_splits,
+    report,
+)
+
+MODELS = ("m1", "m2", "m3", "m3_shuffled")
+# The proposal splits reptile into two internal groups and 14 direct leaves.
+# The other superclasses have only direct leaves. IDs follow subclass_mapping.csv.
+REPTILE_GROUPS = {
+    N_SUB + 1: (35, 44, 76, 81),  # snakes
+    N_SUB + 2: (1, 13, 33, 39, 47, 48, 57, 66, 67, 71, 74),  # lizards
+}
+
+
+@dataclass
+class Scores:
+    children: np.ndarray
+    logits: np.ndarray
+    target: np.ndarray | None = None
+
+    def fit(self, ids):
+        targets = self.target[ids]
+        local = targets >= 0
+        targets = targets[local]
+        if not len(targets) or np.all(targets == len(self.children)):
+            raise ValueError("Calibration needs a known child at each active node.")
+        if not np.any(targets == len(self.children)):
+            return None
+        return fit_novelty("bias", self.logits[ids][local], targets, (targets == len(self.children)).mean())
+
+    def predict(self, ids, params):
+        logits = self.logits[ids]
+        if params is None:
+            # A split with no novelty examples at this node gives no fitted reject option.
+            return np.column_stack((softmax(logits, axis=1), np.zeros(len(ids))))
+        return apply_novelty("bias", logits, params)
+
+
+def shuffle_groups(parent, held, seed):
+    """Shuffle within reptile and preserve seen/held counts in every branch."""
+    rng = np.random.default_rng(seed)
+    reptile = np.flatnonzero(parent == 2)
+    permutation = np.arange(N_SUB)
+    for is_held in (False, True):
+        pool = reptile[np.isin(reptile, held) == is_held]
+        permutation[pool] = rng.permutation(pool)
+    return {group: tuple(sorted(permutation[list(leaves)])) for group, leaves in REPTILE_GROUPS.items()}
+
+
+def cosine_scores(X, labels, train, eval_X, text, scale):
+    """Fit one local path loss from Eq. 3. Anchor the normalized weights to CLIP text."""
+    classes, targets = np.unique(labels[train], return_inverse=True)
+    Xtr = torch.from_numpy(X[train])
+    target = torch.from_numpy(targets)
+    init = F.normalize(torch.from_numpy(text[classes]), dim=1)
+    weights = init.clone().requires_grad_()
+    optimizer = torch.optim.LBFGS([weights], max_iter=35, line_search_fn="strong_wolfe")
+
+    def closure():
+        optimizer.zero_grad()
+        normalized = F.normalize(weights, dim=1)
+        logits = scale * Xtr @ normalized.T
+        anchor = 0.05 * (1 - (normalized * init).sum(1)).mean()
+        loss = F.cross_entropy(logits, target) + anchor
+        loss.backward()
+        return loss
+
+    if len(classes) > 1:
+        optimizer.step(closure)
+    with torch.no_grad():
+        prototypes = F.normalize(weights, dim=1).numpy()
+    return Scores(classes, np.asarray(scale * eval_X @ prototypes.T, dtype=np.float64))
+
+
+def local_scores(X, y, train, eval_X, eval_labels, text, scale, routes, leaves):
+    train = train[np.isin(y[train], leaves)]
+    scores = cosine_scores(X, routes[y], train, eval_X, text, scale)
+    if eval_labels is not None:
+        targets = np.full(len(eval_labels), -1)
+        inside = np.isin(eval_labels, leaves)
+        child = routes[eval_labels[inside]]
+        found = np.isin(child, scores.children)
+        targets[inside] = np.where(found, np.searchsorted(scores.children, child), len(scores.children))
+        scores.target = targets
+    return scores
+
+
+def subclass_heads(model, X, y, train, eval_X, eval_labels, text, scale, parent, groups):
+    """Build active edges using only training labels and CLIP text for known children."""
+    routes = np.arange(N_SUB)
+    if model == "m1":
+        return {None: local_scores(X, y, train, eval_X, eval_labels, text, scale, routes, routes)}
+
+    prototypes = np.zeros((N_SUB + len(REPTILE_GROUPS) + 1, text.shape[1]), dtype=text.dtype)
+    prototypes[:N_SUB] = text
+    known = np.unique(y[train])
+    heads = {}
+    for group, leaves in groups.items():
+        leaves = np.array(leaves)
+        routes[leaves] = group
+        active = np.intersect1d(leaves, known)
+        if len(active):
+            prototypes[group] = text[active].mean(0)
+            heads[group] = local_scores(
+                X, y, train, eval_X, eval_labels, text, scale, np.arange(N_SUB), leaves,
+            )
+    for sup in range(N_SUPER):
+        leaves = np.flatnonzero(parent == sup)
+        heads[sup] = local_scores(X, y, train, eval_X, eval_labels, prototypes, scale, routes, leaves)
+    return heads
+
+
+def subclass_probabilities(heads, ids, params):
+    """Return known-leaf probabilities conditional on the corresponding superclass."""
+    n = len(ids)
+    leaves = np.zeros((n, N_SUB))
+    if None in heads:
+        flat = heads[None]
+        leaves[:, flat.children] = flat.predict(ids, params[None])[:, :-1]
+        return leaves
+
+    for sup in range(N_SUPER):
+        head = heads[sup]
+        probs = head.predict(ids, params[sup])
+        for col, child in enumerate(head.children):
+            if child < N_SUB:
+                leaves[:, child] = probs[:, col]
+            else:
+                group = heads[child]
+                leaves[:, group.children] = probs[:, [col]] * group.predict(ids, params[child])[:, :-1]
+    return leaves
+
+
+def shift_known(known, delta):
+    """Multiply the odds of the implicit novel column by exp(delta)."""
+    mass = known.sum(1, keepdims=True).clip(0, 1)
+    return known / (mass + (1 - mass) * np.exp(delta))
+
+
+def complete(known):
+    return np.column_stack((known, (1 - known.sum(1)).clip(0, 1)))
+
+
+def compose(root, leaves, parent, flat, root_delta=0.0, sub_delta=0.0):
+    """Marginalize the full paths. Root rejects always imply a novel subclass."""
+    sup = complete(shift_known(root[:, :N_SUPER], root_delta))
+    if flat:
+        return sup, complete(shift_known(leaves, sub_delta))
+    sub = np.zeros_like(leaves)
+    for s in range(N_SUPER):
+        mask = parent == s
+        sub[:, mask] = sup[:, [s]] * shift_known(leaves[:, mask], sub_delta)
+    return sup, complete(sub)
+
+
+def root_scores(X, y, splits, text, scale):
+    folds = []
+    for held, fold in sorted(splits.items()):
+        train, val = fold["train"], fold["val"]
+        scores = cosine_scores(X, y, train, X[val], text, scale)
+        scores.target = np.where(y[val] == held, len(scores.children), np.searchsorted(scores.children, y[val]))
+        folds.append((val, scores))
+    return folds
+
+
+def fit_root(folds, exclude=None):
+    # Fit on two LOSO heads when scoring the third and exclude any duplicate image IDs.
+    selected = [(ids, s) for i, (ids, s) in enumerate(folds) if i != exclude]
+    masks = [~np.isin(ids, folds[exclude][0]) if exclude is not None else np.ones(len(ids), dtype=bool)
+             for ids, _ in selected]
+    z = np.concatenate([s.logits[mask] for mask, (_, s) in zip(masks, selected)])
+    t = np.concatenate([s.target[mask] for mask, (_, s) in zip(masks, selected)])
+    prior = float((t == z.shape[1]).mean())
+    return fit_novelty("bias", z, t, prior), prior
+
+
+def loso_novel_metrics(folds, target_prior, adjust):
+    log_probability, hits = [], []
+    for held, (_, scores) in enumerate(folds):
+        params, source_prior = fit_root(folds, exclude=held)
+        novel = scores.target == len(scores.children)
+        p = scores.predict(np.flatnonzero(novel), params)
+        delta = logit(target_prior) - logit(source_prior) if adjust else 0.0
+        p = complete(shift_known(p[:, :-1], delta))
+        log_probability.extend(-np.log(p[:, -1].clip(1e-12)))
+        hits.extend(p.argmax(1) == len(scores.children))
+    return {"sup_acc_novel_loso": np.mean(hits), "sup_ce_novel_loso": np.mean(log_probability)}
+
+
+def sub_target_prior(flat, priors):
+    if flat:
+        return priors["sub"]
+    return (priors["sub"] - priors["sup"]) / (1 - priors["sup"])
+
+
+def blend_m2_m3(m2, m3):
+    """Keep the shared root and average the two trees' subclass marginals."""
+    return {mode: (sup, 0.5 * (sub + m3[mode][1])) for mode, (sup, sub) in m2.items()}
+
+
+def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, group_maps, priors, blend):
+    train, val = (split["main"][k] for k in ("train", "val"))
+    root = cosine_scores(X, y_sup, train, X[val], text[0], scale)
+    loso = root_scores(X, y_sup, split["loso"], text[0], scale)
+    root_params, source_super = fit_root(loso)
+    root_prob = root.predict(np.arange(len(val)), root_params)
+    root_metrics = {mode: loso_novel_metrics(loso, priors["sup"], mode == "prior")
+                    for mode in ("empirical", "prior")}
+    targets = np.where(np.isin(y_sub[val], y_sub[train]), y_sub[val], NOVEL_SUB)
+    source_sub = float((targets == NOVEL_SUB).mean())
+    # Both halves contribute held-out calibration scores. Every image is scored
+    # with parameters fit on the other half, stratified by original subclass.
+    folds = list(StratifiedKFold(n_splits=2, shuffle=True, random_state=seed).split(val, y_sub[val]))
+    results, test_params, by_model = [], {}, {}
+    severity_groups = np.arange(N_SUB)
+    for group, leaves in REPTILE_GROUPS.items():
+        severity_groups[list(leaves)] = group
+
+    for model in models:
+        flat = model == "m1"
+        heads = subclass_heads(model, X, y_sub, train, X[val], y_sub[val], text[1], scale, parent,
+                               group_maps.get(model, {}))
+        predictions = {k: (np.empty((len(val), N_SUPER + 1)), np.empty((len(val), N_SUB + 1)))
+                       for k in root_metrics}
+        for cal, score in folds:
+            params = {node: head.fit(cal) for node, head in heads.items()}
+            sub_prob = subclass_probabilities(heads, score, params)
+            fold_sub_prior = (targets[cal] == NOVEL_SUB).mean()
+            for mode, (sup, sub) in predictions.items():
+                delta_sup = logit(priors["sup"]) - logit(source_super) if mode == "prior" else 0.0
+                delta_sub = logit(sub_target_prior(flat, priors)) - logit(fold_sub_prior) if mode == "prior" else 0.0
+                sup[score], sub[score] = compose(root_prob[score], sub_prob, parent, flat, delta_sup, delta_sub)
+
+        by_model[model] = predictions
+        test_params[model] = ({node: head.fit(np.arange(len(val))) for node, head in heads.items()},
+                              source_sub)
+    if blend:
+        by_model["m2_m3"] = blend_m2_m3(by_model["m2"], by_model["m3"])
+
+    for model, predictions in by_model.items():
+        for mode, (sup, sub) in predictions.items():
+            metrics = report(sup, sub, y_sup[val], targets, parent, group=severity_groups)
+            metrics.update(root_metrics[mode])
+            metrics.update(estimate_lb(metrics, priors))
+            for s, name in enumerate(SUPER_NAMES):
+                local = y_sup[val] == s
+                result = report(sup[local], sub[local], y_sup[val][local], targets[local], parent)
+                for field in ("sub_acc_seen", "sub_acc_novel", "sub_ce_seen", "sub_ce_novel",
+                              "sub_acc_closed", "sub_novel_auroc"):
+                    metrics[f"{name}_{field}"] = result[field]
+            results.append(dict(model=model, calibration=mode, seed=seed, **metrics,
+                                cal_sup_novel=source_super, cal_sub_novel=source_sub))
+    return results, (root_params, source_super, test_params)
+
+
+def match_mean(prior, probabilities_at_shift):
+    """Find an odds shift that matches mean novel probability on unlabeled images."""
+    lo, hi = -30.0, 30.0
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        if probabilities_at_shift(mid)[:, -1].mean() < prior:
+            lo = mid
+        else:
+            hi = mid
+    return (lo + hi) / 2
+
+
+def export(out, tag, names, parent, psup, psub):
+    for p, width in [(psup, N_SUPER + 1), (psub, N_SUB + 1)]:
+        if p.shape != (len(names), width) or not np.isfinite(p).all():
+            raise ValueError(f"Invalid probability array for {tag}")
+        if p.min() < 0 or not np.allclose(p.sum(1), 1.0):
+            raise ValueError(f"Probability rows must sum to one for {tag}")
+    sup, sub = decode(psup, psub, parent)
+    pd.DataFrame({"image": names, "superclass_index": sup, "subclass_index": sub}).to_csv(
+        out / f"test_pred_{tag}.csv", index=False,
+    )
+    np.save(out / f"test_Psup_{tag}.npy", psup.astype(np.float32))
+    np.save(out / f"test_Psub_{tag}.npy", psub.astype(np.float32))
+    return dict(model=tag, hard_super_novel=float((sup == NOVEL_SUPER).mean()),
+                hard_sub_novel=float((sub == NOVEL_SUB).mean()),
+                mean_super_novel=float(psup[:, NOVEL_SUPER].mean()),
+                mean_sub_novel=float(psub[:, NOVEL_SUB].mean()))
+
+
+def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, group_maps, fits,
+                 priors, mean_match, blend):
+    train, ids = np.arange(len(X)), np.arange(len(Xte))
+    root = cosine_scores(X, y_sup, train, Xte, text[0], scale)
+    diagnostics, by_model = [], {}
+    for model in models:
+        flat = model == "m1"
+        heads = subclass_heads(model, X, y_sub, train, Xte, None, text[1], scale, parent,
+                               group_maps.get(model, {}))
+        components = [(root.predict(ids, rp), subclass_probabilities(heads, ids, sp[model][0]),
+                       source_super, sp[model][1]) for rp, source_super, sp in fits]
+        predictions = {}
+        for mode in ("empirical", "prior"):
+            preds = []
+            for sup, sub, source_super, source_sub in components:
+                delta_sup = logit(priors["sup"]) - logit(source_super) if mode == "prior" else 0.0
+                delta_sub = logit(sub_target_prior(flat, priors)) - logit(source_sub) if mode == "prior" else 0.0
+                preds.append(compose(sup, sub, parent, flat, delta_sup, delta_sub))
+            predictions[mode] = tuple(np.mean(level, axis=0) for level in zip(*preds))
+        if mean_match:
+            # Start with empirical local probabilities, match soft mass, and keep
+            # P(novel subclass) >= P(novel superclass) on every image in a tree.
+            mean_root = np.mean([c[0] for c in components], axis=0)
+            mean_sub = np.mean([c[1] for c in components], axis=0)
+            d_sup = match_mean(priors["sup"], lambda d: complete(shift_known(mean_root[:, :N_SUPER], d)))
+            d_sub = match_mean(priors["sub"], lambda d: compose(mean_root, mean_sub, parent, flat, d_sup, d)[1])
+            predictions["mean_match"] = compose(mean_root, mean_sub, parent, flat, d_sup, d_sub)
+        by_model[model] = predictions
+    if blend:
+        by_model["m2_m3"] = blend_m2_m3(by_model["m2"], by_model["m3"])
+    for model, predictions in by_model.items():
+        for mode, (sup, sub) in predictions.items():
+            diagnostics.append(export(out, f"{model}_{mode}", names, parent, sup, sub))
+    pd.DataFrame(diagnostics).to_csv(out / "test_novelty.csv", index=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--data", required=True, help="Directory with the course CSVs")
+    parser.add_argument("--feats", default="feats_c1")
+    parser.add_argument("--splits", default="splits.json")
+    parser.add_argument("--out", type=Path, default=Path("runs/hierarchy"))
+    parser.add_argument("--models", choices=MODELS, nargs="+", default=MODELS)
+    parser.add_argument("--sup-prior", type=float, default=TEST_PRIOR["sup"])
+    parser.add_argument("--sub-prior", type=float, default=TEST_PRIOR["sub"])
+    parser.add_argument("--shuffle-seed", type=int, default=15)
+    parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--validation-only", action="store_true")
+    parser.add_argument("--mean-match", action="store_true", help="Also export soft test-prior matching")
+    parser.add_argument("--blend", action="store_true", help="Also score and export the equal-weight M2/M3 blend")
+    args = parser.parse_args()
+    if args.blend and not {"m2", "m3"}.issubset(args.models):
+        parser.error("--blend requires m2 and m3.")
+    if not 0 < args.sup_prior < args.sub_prior < 1:
+        parser.error("Expected 0 < --sup-prior < --sub-prior < 1.")
+    torch.set_num_threads(args.threads)
+    train, _, parent = load_meta(args.data)
+    X, Xte, t_sub, t_sup, meta, names = load_feats(args.feats)
+    if len(X) != len(train) or len(Xte) != len(names) or len(set(names)) != len(names):
+        raise ValueError("Feature cache and metadata disagree about image rows.")
+    if any(parent[leaf] != 2 for leaves in REPTILE_GROUPS.values() for leaf in leaves):
+        raise ValueError("Released subclass IDs do not match the reptile grouping.")
+    split = load_splits(args.splits)
+    y_sup, y_sub = (train[k].to_numpy() for k in ("superclass_index", "subclass_index"))
+    text, scale = (t_sup, t_sub), meta["logit_scale"]
+    priors = {"sup": args.sup_prior, "sub": args.sub_prior}
+    group_maps = {"m3": REPTILE_GROUPS,
+                  "m3_shuffled": shuffle_groups(parent, split["held_out_subclasses"], args.shuffle_seed)}
+    args.out.mkdir(parents=True, exist_ok=True)
+    with (args.out / "config.json").open("w") as f:
+        json.dump(dict(priors=priors, models=args.models, blend=args.blend, mean_match=args.mean_match,
+                       backbone=meta, shuffle_seed=args.shuffle_seed,
+                       groups={m: {int(g): [int(leaf) for leaf in leaves] for g, leaves in groups.items()}
+                               for m, groups in group_maps.items()}), f, indent=2)
+    rows, fits = [], []
+    for seed, parts in sorted(split["seeds"].items()):
+        print(f"Training and calibrating seed {seed}...", flush=True)
+        metrics, fit = validate_seed(seed, parts, args.models, X, y_sup, y_sub, text, scale,
+                                     parent, group_maps, priors, args.blend)
+        rows.extend(metrics)
+        fits.append(fit)
+    df = pd.DataFrame(rows)
+    df.to_csv(args.out / "val_per_seed.csv", index=False)
+    summary = df.groupby(["model", "calibration"], sort=False).mean(numeric_only=True).drop(columns="seed")
+    summary.to_csv(args.out / "val_summary.csv")
+    columns = ["est_sup_acc", "est_sup_ce", "est_sub_acc", "est_sub_ce",
+               "sub_acc_seen", "sub_acc_novel", "sub_acc_closed", "sub_novel_auroc", "sub_severity"]
+    print(summary[columns].round(4).to_string(), flush=True)
+    if not args.validation_only:
+        print("Refitting heads on all training images and exporting test predictions...", flush=True)
+        predict_test(args.out, args.models, X, Xte, y_sup, y_sub, text, scale, names, parent, group_maps, fits,
+                     priors, args.mean_match, args.blend)
+    print(f"Wrote {args.out}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
