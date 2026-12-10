@@ -44,8 +44,11 @@
 - [x] 建 GitHub 仓库：<https://github.com/Zhijing-W/nndl-group15>（私有）。
       `feats_c1/`（18 MB）和 `splits.json` **直接提交进了仓库**，不走 Drive，Shun `git pull` 即可。
       已邀请 Shun（`yanshun1111`，write 权限），等他接受邀请。
-- [ ] 排行榜一开放，就提交 `runs/m1/test_pred_linear.csv`，概率在 `test_Psup_*.npy` / `test_Psub_*.npy`
-      （还没开放）
+- [ ] 排行榜一开放，交 **`runs/m1/test_pred_linear_tr.csv`**（不是原版 —— `_tr` 是直推校准过的），
+      概率在 `test_Psup_linear_tr.npy` / `test_Psub_linear_tr.npy`。（还没开放）
+      **总共只有 5 次提交**，不能拿来试错。第 1 次的目的是从 overall/seen/unseen 三个数
+      反推真实的新类比例 p = (overall − seen)/(unseen − seen)，把 0.28 / 0.79 这个
+      全项目最大的假设变成已知量；2–4 留给 M2/M3，第 5 次应急。详见 EXPERIMENTS.md §10。
 
 阶段 2（12/11–12/12）
 - [x] MSP 对照（`--rules msp`）和 mistake severity 都加进 `phase1_starter.py` 了，
@@ -71,6 +74,10 @@
 - 脚本里的 M1 是 sklearn 逻辑回归，只当参照；主表里的 M1 用 Shun 的 PyTorch 版本（文本向量初始化，公式 3），这样和 M2 公平比较。
 - `est_*` 是把验证集的 seen / novel 部分按测试集比例重新加权得到的估计值，用来和 baseline 比。子类的 novel 部分只包含已知超类下的新子类。
 - reptile 超类里其实也有两栖类（蛙、蝾螈）和三角龙。
+- **规则选择已经定了，不用花提交次数**：超类层 bias 和 msp 的排序**完全相同**
+  （Spearman = 1.0 —— 二分类 logit 对称，logsumexp 和 max-softmax 都是 |d| 的单调函数，
+  数学必然）；子类层才分开，而那里 bias 赢（AUROC 0.891 vs 0.860）。
+  **novelty 规则的函数形式几乎不影响排序，影响的是校准。**
 - **别再试的死路**（已测过）：换 novelty 检测分数没用。`bias` 和 energy score（proposal ref [5]）
   的 Spearman = +1.000000，**它们是同一个排序**，我们等于早就实现了 [5]。
   kNN / 特征空间密度明显更差（0.755 vs 0.893）。排序质量已到顶，能捡的只有切点位置。

@@ -6,6 +6,8 @@ COMS 4776 课程项目。Zhijing Wu (zw3155)、Shun Yan (sy3208)。
 研究问题：在标签层级的**哪一层**说 "novel" 最划算 —— 平的两个头（M1）、超类→子类的树（M2）、
 WordNet 中间分组（M3），加上 shuffled 对照（组大小不变、组员打乱）。
 
+**跑出来的结果、图和结论都在 [EXPERIMENTS.md](EXPERIMENTS.md)。** 本文件只讲怎么把环境和数据跑起来。
+
 ## 环境
 
 ```bash
@@ -22,10 +24,17 @@ uv pip install --python .venv/bin/python open_clip_torch torch torchvision panda
 D=Released_Data_NNDL_2025
 .venv/bin/python phase1_starter.py extract  --data $D --train_dir $D/train_images --test_dir $D/test_images --out feats_c1
 .venv/bin/python phase1_starter.py splits   --data $D --out splits.json
-.venv/bin/python phase1_starter.py baseline --data $D --feats feats_c1 --splits splits.json --out runs/m1 --sweep
+.venv/bin/python phase1_starter.py baseline --data $D --feats feats_c1 --splits splits.json --out runs/m1 --sweep --transductive
+.venv/bin/python phase1_starter.py kshift   --data $D --feats feats_c1 --splits splits.json --out runs/m1
+.venv/bin/python make_figs.py
 ```
 
 Mac 上 `extract` 用默认 `--workers 0` 最稳；整轮（6288 train + 11180 test）CPU 上约 15 分钟。
+`feats_c1/` 和 `splits.json` 已经在仓库里，前两步可以跳过，直接从 `baseline` 开始（约 1 分钟）。
+`kshift` 约 3 分钟，它是第 4 节那个受控实验，和主流程独立。
+
+`make_figs.py` 出 [EXPERIMENTS.md](EXPERIMENTS.md) 里那四张图，每张都有 PDF（矢量，给 NeurIPS 模板用）
+和 PNG（给文档内联），放在 `figs/`。图里的标注一律英文，写报告时 `\includegraphics` 直接用。
 
 ## 共用接口
 
@@ -56,6 +65,10 @@ Mac 上 `extract` 用默认 `--workers 0` 最稳；整轮（6288 train + 11180 t
 
 输出文件名：`bias` 不加后缀（`test_pred_linear.csv`），其余加规则名（`test_pred_linear_msp.csv`）。
 
+还有 **`--transductive`**：拟合完之后在无标签的测试图上平移一个标量，
+让判出的新类率等于已知先验，额外写一份 `*_tr`。这修的是"规则在 K 个已知类上拟合、
+在更多已知类上使用"造成的系统性偏差 —— 受控验证见 `kshift` 子命令。
+
 `report()` 另外给出 mistake severity（Bertinetto et al. 2020）：
 
 | 指标 | 含义 |
@@ -64,6 +77,12 @@ Mac 上 `extract` 用默认 `--workers 0` 最稳；整轮（6288 train + 11180 t
 | `sub_severity` | 答错时，预测与真值在标签树上最近公共祖先的高度；1 = 超类对了，2 = 超类也错 |
 | `sub_sev_cross_super` | 错误中跨超类的比例 |
 | `sub_false_novel` | 真值是已知类、却被判成 novel 的比例 |
+
+实测结果和结论见 [EXPERIMENTS.md](EXPERIMENTS.md)。一句话：
+**规则的函数形式几乎不影响排序，影响的是校准** —— 超类层两个规则的排序完全相同（Spearman = 1.0），
+分歧只在子类层，而那里 `bias`（= energy score）更好。真正的杠杆是切点位置，不是用什么分数。
+
+提交只有 5 次，所以模型选择由离线证据定：交 `linear` + `bias` + `_tr`（EXPERIMENTS.md §10）。
 
 severity 刻意用**闭集**预测来算：novel 在树上没有位置，而且 `decode()` 会把子类锁进预测的超类里，
 把 novel 混进来会让 severity 跟着拒识阈值跑，而不是反映错误落在哪。拒识那一面由 `sub_false_novel` 单独报。
