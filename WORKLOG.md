@@ -213,7 +213,66 @@ Kept deliberately, because the report is graded in part on honesty about weaknes
 
 ---
 
-## 6. State and what is left
+## 6. Proposal checklist
+
+Every commitment in `Group15_Proposal.pdf`, checked against the code on 2026-12-12.
+
+### Method — done
+
+| Proposal | Where | Note |
+| --- | --- | --- |
+| Eq. 1, per-node novel child with its own `(b_v, tau_v)` | `hierarchy.py` `Scores.fit`, `compose` | Fitted per node via `fit_novelty` |
+| Eq. 2, path-factorized leaf and novel-subclass probabilities | `hierarchy.py` `compose` | A root rejection forces a novel subclass |
+| Eq. 3, stage one trained without the novel child | `hierarchy.py` `cosine_scores` | Text-initialized unit-norm prototypes, LBFGS, cross-entropy over known children only, plus a 0.05 anchor to the initial text embedding |
+| Stage two, `(b_v, tau_v)` fitted on held-out classes | `hierarchy.py`, two-fold cross-fitted inside validation | |
+| Adaptation level (i): train only `w_u` on frozen `f(x)` | `cosine_scores` | This is the setting the whole study runs in |
+| M1 flat, M2 super→sub, M3 + WordNet groups | `hierarchy.py` `MODELS` | `REPTILE_GROUPS`: 4 snakes, 11 lizards, 14 direct — verified against `subclass_mapping.csv` |
+| Shuffled-group control, same sizes | `shuffle_groups` | Also preserves seen / held-out counts per branch |
+| Decode `argmax` over valid `(s, c)` pairs | `phase1_starter.py` `decode` | |
+| Vary `b_v` for prior-shift sensitivity | `--sweep`, Figure 2 | |
+
+### Validation and reporting — done
+
+| Proposal | Status |
+| --- | --- |
+| 4 held-out subclasses per superclass, including one snake and one lizard | Done: thunder snake (35) and alligator lizard (57) among the 12 |
+| 20% of seen images | Done |
+| Each superclass held out in turn | Done, LOSO |
+| 3 seeds | Done |
+| Leaderboard metrics | Done, `report()` |
+| Novelty AUROC | Done, `sub_novel_auroc` |
+| Mistake severity | Done, plus `sub_hdist`, which is the one that orders models correctly |
+
+### Novelty rules — one of two controls done
+
+| Proposal | Status |
+| --- | --- |
+| Fitting `(b_v, tau_v)` | Done. It also turns out to be the energy score of reference [5]: `P(novel)` is monotone in `logsumexp(z/tau)`, Spearman exactly 1.0 |
+| (i) MSP thresholding | Done, `fit_msp` / `--rules msp`, wrapped in a logistic map so it yields probabilities |
+| (ii) Two-stage logistic calibrator on **max cosine similarity**, estimating `a` and `b_s` | **Partial.** The functional form `P(known) = sigmoid(a*m + c)` exists in `fit_msp`, but on the max *softmax probability* rather than max cosine, and applied per level rather than composed along the path as `Psup(s) = a*q_s`, `Psub(c) = a*q_s*b_s*q_{c|s}` |
+
+### Adaptation — not done
+
+| Proposal | Status | Why it has stayed last |
+| --- | --- | --- |
+| (ii) CLIP-Adapter, shared bottleneck or decoupled coarse/fine | **Not done** | Overall subclass accuracy is `0.21*seen + 0.79*novel`. Taking closed-set accuracy from 0.9435 to a perfect 1.0 is worth about 0.9 points; moving the novel side 5 points is worth about 3.4. Calibration outweighs fine-grained accuracy roughly four to one on this metric. It also has a falsifiable prediction worth testing: adapting on seen classes should raise closed-set accuracy and lower novelty AUROC, which with 78.74% of the weight on novel would be a net loss |
+| (iii) LoRA in the last two ViT blocks | **Cut**, by an explicit decision before phase 1 | Outside the core question; future work |
+| Multi-crop inference over the full image plus four corner crops | **Not done.** `--crops 5` exists in `extract`; only `crops: 1` was ever built | The images are 64x64 upscaled 3.5x, so corner crops remove information rather than adding views |
+
+### Added, not in the proposal
+
+Transductive prior matching and the `kshift` experiment (section 2.1); `rate_match` (section 4);
+`sub_hdist`; the paired per-seed reporting; measuring the novel shares from a graded submission.
+
+### Roles versus the proposal
+
+The proposal assigned Zhijing the adapters, LoRA and multi-crop, and Shun the trees, controls,
+calibrators and prior-shift analysis. In practice Zhijing took the shared infrastructure,
+scorer, novelty rules and calibration, and Shun took the trees and controls. Prior-shift analysis
+moved to Zhijing; the adapter work Zhijing was assigned is the main thing undone. The report's
+contribution statement should describe what happened, not what was planned.
+
+## 7. State and what is left
 
 Used 1 of 5 graded submissions. Leaderboard closes Dec 18; the report is due Dec 14, so anything
 that appears in the report must be submitted before then.
