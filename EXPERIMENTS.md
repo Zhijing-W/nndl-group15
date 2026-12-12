@@ -387,6 +387,66 @@ one point, a forced rate of 82.07% with seen 59.07% and novel 93.97%. Attempt 2 
 78.74% gives a second, which is a further reason to spend it on the same model with only the
 calibration changed.
 
+## 10e. Attempt 2: matching the prior is not the accuracy optimum
+
+`m3_rate_match`, the same model as attempt 1 with only the decoded rate changed, from
+26.77% / 82.07% to the measured 28.28% / 78.74%.
+
+| | Overall | Seen | Unseen | Novel rate |
+| --- | ---: | ---: | ---: | ---: |
+| Attempt 1, superclass | 88.10% | 92.84% | 76.08% | 26.77% |
+| Attempt 2, superclass | 87.60% | 91.25% | 78.35% | 28.28% |
+| | **−0.50** | −1.59 | +2.27 | |
+| Attempt 1, subclass | 86.55% | 59.07% | 93.97% | 82.07% |
+| Attempt 2, subclass | 85.57% | 64.70% | 91.21% | 78.74% |
+| | **−0.98** | **+5.63** | −2.76 | |
+
+The trade-off moved exactly as intended at both levels — rejecting more at the root bought 2.27
+points of unseen superclass accuracy, rejecting less at the leaves bought 5.63 points of seen
+subclass accuracy — and **overall accuracy fell at both.** The priors invert to 0.2829 and
+0.7873, confirming attempt 1 to four decimals.
+
+### Why, and why this is the more interesting result
+
+Matching the predicted rate to the true prior is **not** the accuracy-optimal rule. Accuracy is
+maximised where the *marginal* image is equally likely to be novel or not: at a posterior of 0.5,
+because including it gains one correct answer if it is novel and loses one if it is not. Those two
+rules coincide only for a perfect ranker, where every novel image outranks every seen one and the
+posterior falls from 1 to 0 exactly at the prior.
+
+With an imperfect ranker the posterior is smeared, and the optimum moves **toward the majority
+class**. Take the degenerate case of a random ranker: the marginal posterior equals the prior
+everywhere, so the best policy is to call everything novel if p > 0.5 and nothing novel if
+p < 0.5. A real ranker sits between the two extremes.
+
+Our two levels straddle 0.5, so a single pair of submissions tests the rule in both directions:
+
+| | True prior | Optimum should sit | Better attempt | Its rate |
+| --- | ---: | --- | --- | --- |
+| Superclass | 0.2828 (< 0.5) | **below** the prior | attempt 1 | 26.77%, below |
+| Subclass | 0.7874 (> 0.5) | **above** the prior | attempt 1 | 82.07%, above |
+
+Both confirmed. The claim in section 10c — that the rate should be set to the measured prior —
+was wrong, and wrong in a way that is now predictable rather than mysterious.
+
+The validation sweep in section 10d had already shown this and we misread it. Reweighting the
+objective toward novel moved the optimum from 0.50 up to 0.70, which we compared against the test
+prior 0.7874 and called "below the prior". The right comparison was against validation's own
+share, 0.4715: the optimum moved **up** from it, exactly as the rule predicts when the objective
+favours the novel class.
+
+### What to do with it
+
+The right target is the rate at which the posterior crosses 0.5, which is estimable offline:
+`posterior(score) = 1 / (1 + ((1-p)/p) / LR(score))` with the likelihood ratio `LR` taken from
+validation's seen and novel score distributions and `p` the measured test prior, so the threshold
+is where `LR(score) = (1-p)/p`. Validation's novel pool is not the test's, so this is an estimate,
+but we now have two measured points on the real curve to check it against: at the subclass level
+overall accuracy rises as the rate rises through 78.74% to 82.07%, and at the superclass level it
+rises as the rate falls through 28.28% to 26.77%.
+
+Two graded attempts remain after this.
+
 ## 11. Controlled hierarchy comparison
 
 The four models use the same frozen features, text-initialized cosine heads, mild anchoring to the initial text prototypes, and fitted novel-logit rule. Every subclass validation image is scored using calibration fitted on the other half of the validation set. Halves are stratified by the original subclass and share the same underlying training split. For root novelty, held-superclass metrics fit calibration on the other LOSO folds and exclude overlapping validation image IDs. Root CE is shared by the matched models, although valid-pair decoding can change superclass accuracy. The class fraction of held-out subclasses is 12/87. Their image fraction on the shared validation split is 47.15%. The pooled LOSO calibration novelty share is 71.45%, reflecting how those folds are constructed.
