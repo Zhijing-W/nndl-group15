@@ -112,7 +112,7 @@ def cmd_extract(a):
     import torch
     import open_clip
 
-    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    dev = a.device or ("cuda" if torch.cuda.is_available() else "cpu")
     model, _, preprocess = open_clip.create_model_and_transforms(a.arch, pretrained=a.pretrained, device=dev)
     model.eval()
     tok = open_clip.get_tokenizer(a.arch)
@@ -138,26 +138,38 @@ def cmd_extract(a):
         t = model.encode_text(tok(prompts).to(dev)).float()
         return (t / t.norm(dim=-1, keepdim=True)).cpu().numpy()
 
-    tr_idx = index_images(a.train_dir)
-    missing = [n for n in train["image"] if n not in tr_idx]
-    assert not missing, f"{len(missing)} train images not found, e.g. {missing[:3]}"
-    print("train images:", len(train))
-    np.save(os.path.join(a.out, "train_feats.npy"), encode([tr_idx[n] for n in train["image"]]))
+    meta = dict(arch=a.arch, pretrained=a.pretrained, crops=a.crops,
+                logit_scale=float(model.logit_scale.exp().item()))
+    meta_path = os.path.join(a.out, "meta.json")
+    if (a.train_dir is None or a.test_dir is None) and os.path.isfile(meta_path):
+        with open(meta_path) as f:
+            previous = json.load(f)
+        if meta != previous:
+            raise ValueError("This directory contains a different feature cache. Choose a new --out.")
 
-    te_idx = index_images(a.test_dir)
-    test_names = sorted(te_idx, key=_sort_key)
-    print("test images:", len(test_names))
-    np.save(os.path.join(a.out, "test_feats.npy"), encode([te_idx[n] for n in test_names]))
-    with open(os.path.join(a.out, "test_names.txt"), "w") as f:
-        f.write("\n".join(test_names))
+    if a.train_dir is not None:
+        tr_idx = index_images(a.train_dir)
+        missing = [n for n in train["image"] if n not in tr_idx]
+        assert not missing, f"{len(missing)} train images not found, e.g. {missing[:3]}"
+        print("train images:", len(train), flush=True)
+        np.save(os.path.join(a.out, "train_feats.npy"), encode([tr_idx[n] for n in train["image"]]))
+
+    if a.test_dir is not None:
+        te_idx = index_images(a.test_dir)
+        test_names = sorted(te_idx, key=_sort_key)
+        if not test_names:
+            raise ValueError(f"No test images found in {a.test_dir}")
+        print("test images:", len(test_names), flush=True)
+        np.save(os.path.join(a.out, "test_feats.npy"), encode([te_idx[n] for n in test_names]))
+        with open(os.path.join(a.out, "test_names.txt"), "w") as f:
+            f.write("\n".join(test_names))
 
     sub_prompts = [DESC_TMPL.format(sup=SUPER_NAMES[parent[i]], sub=sub_names[i]) for i in range(N_SUB)]
     sup_prompts = [f"nature photograph of a {s}, photorealistic, 8k" for s in SUPER_NAMES]
     np.save(os.path.join(a.out, "text_sub.npy"), encode_text(sub_prompts))
     np.save(os.path.join(a.out, "text_sup.npy"), encode_text(sup_prompts))
-    meta = dict(arch=a.arch, pretrained=a.pretrained, crops=a.crops,
-                logit_scale=float(model.logit_scale.exp().item()))
-    json.dump(meta, open(os.path.join(a.out, "meta.json"), "w"), indent=1)
+    with open(meta_path, "w") as f:
+        json.dump(meta, f, indent=1)
     print("saved to", a.out, meta)
 
 
@@ -481,16 +493,19 @@ def estimate_lb(r, priors=TEST_PRIOR):
 
 
 # ----------------------------------------------------------------------------- baseline
-def load_feats(d):
+def load_feats(d, *, load_test=True):
     def pool(f):  # average over crops, renormalise
         f = f.astype(np.float32).mean(1)
         return f / np.linalg.norm(f, axis=1, keepdims=True)
     tr = pool(np.load(os.path.join(d, "train_feats.npy")))
-    te = pool(np.load(os.path.join(d, "test_feats.npy")))
+    te, names = None, None
+    if load_test:
+        te = pool(np.load(os.path.join(d, "test_feats.npy")))
+        with open(os.path.join(d, "test_names.txt")) as f:
+            names = f.read().split()
     t_sub = np.load(os.path.join(d, "text_sub.npy")).astype(np.float32)
     t_sup = np.load(os.path.join(d, "text_sup.npy")).astype(np.float32)
     meta = json.load(open(os.path.join(d, "meta.json")))
-    names = open(os.path.join(d, "test_names.txt")).read().split()
     return tr, te, t_sub, t_sup, meta, names
 
 
@@ -702,8 +717,9 @@ def main():
     k.add_argument("--fit_prior", type=float, default=0.5)
     e = sp.add_parser("extract")
     e.add_argument("--data", required=True, help="folder with train_data.csv and *_mapping.csv")
-    e.add_argument("--train_dir", required=True)
-    e.add_argument("--test_dir", required=True)
+    e.add_argument("--train_dir", help="extract train images in CSV row order")
+    e.add_argument("--test_dir", help="extract test images in filename order")
+    e.add_argument("--device", choices=("cpu", "cuda", "mps"), help="default: CUDA if available, else CPU")
     e.add_argument("--out", default="feats_c1")
     e.add_argument("--arch", default="ViT-B-32")
     e.add_argument("--pretrained", default="openai")
@@ -732,6 +748,8 @@ def main():
                    help="also write a '*_tr' submission whose novel score is shifted so the "
                         "predicted novel rate on the test images matches TEST_PRIOR")
     a = p.parse_args()
+    if a.cmd == "extract" and a.train_dir is None and a.test_dir is None:
+        e.error("Specify --train_dir, --test_dir, or both.")
     {"extract": cmd_extract, "splits": cmd_splits, "baseline": cmd_baseline,
      "kshift": cmd_kshift}[a.cmd](a)
 

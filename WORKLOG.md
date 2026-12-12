@@ -4,7 +4,7 @@ Group 15, COMS 4776. Raw material for the report's contribution statement and it
 narrative. Results live in [EXPERIMENTS.md](EXPERIMENTS.md); this file records **who did what**
 and **why the plan changed when it changed**.
 
-Last updated 2026-12-12, after leaderboard attempt 1.
+Last updated 2026-12-12, after the frozen-backbone comparison.
 
 ---
 
@@ -272,7 +272,7 @@ scorer, novelty rules and calibration, and Shun took the trees and controls. Pri
 moved to Zhijing; the adapter work Zhijing was assigned is the main thing undone. The report's
 contribution statement should describe what happened, not what was planned.
 
-## 7. State and what is left
+## 7. State after attempt 1
 
 Used 1 of 5 graded submissions. Leaderboard closes Dec 18; the report is due Dec 14, so anything
 that appears in the report must be submitted before then.
@@ -283,3 +283,10 @@ that appears in the report must be submitted before then.
 - **Open**: the course CNN demo has never been run, which leaves the report with no non-CLIP point
   of comparison. CLIP-Adapter and the two-stage max-cosine calibrator are promised in the proposal
   and undone.
+
+## 8. Shun's model-side comparison
+
+- Compared frozen CLIP ViT-B/16 and ViT-B/32 with the same M3 tree, three paired seeds per holdout, and matched hard novelty rates. Kept the cached B/32 features for the control after reproducing a subset against the published weights.
+- Full B/16 hurt the superclass detector on every shared seed. It improved the shared subclass accuracy estimate from 80.08% to 81.02%, with mixed seed-level effects.
+- Tried B/32 at the root and B/16 below it. The mixed tree preserved the B/32 superclass metrics and improved estimated subclass accuracy on all four holdout means. The gain averaged 1.93 points over twelve paired comparisons, with ten positive differences. See [Experiment 12](EXPERIMENTS.md#12-frozen-backbone-comparison).
+- Generated and validated the mixed test export at the hard novelty rates from the archived first submission. This is an ungraded backbone comparison candidate. Submission timing and calibration choices remain a team decision.

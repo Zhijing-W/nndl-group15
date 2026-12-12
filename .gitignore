@@ -10,6 +10,8 @@ Released_Data_NNDL_2025/
 # cached features: feats_c1/ is committed (18 MB, shared with Shun);
 # multi-crop features are 5x bigger, keep them out
 feats_c1_crops5/
+feats_b16/
+runs/backbone/local/
 runs/**/*.npy
 
 .DS_Store

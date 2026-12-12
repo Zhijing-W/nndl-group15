@@ -627,3 +627,61 @@ Regenerate alternate splits with `phase1_starter.py splits --data "$D" --out <sp
 Use `m2_m3_mean_match` as the blended candidate for subclass CE. Note that the blend's margin over M3 alone is 0.0052, well below the 0.018 seed spread, so this evidence does not settle the choice between them; the blend is also an ensemble rather than an answer to where novelty should be declared, so the report should carry M1/M2/M3/shuffled as the main comparison and the blend as a follow-up check. It averages two coherent tree outputs, keeps the shared root probabilities, and uses unlabeled test-batch matching to make the average novel probabilities 28% and 79%. The alternative odds correction `m2_m3_prior` predicts approximately 16% novel superclasses on the test inputs, suggesting remaining class-count shift. The offline comparison supports the blend under the odds correction. The mean-matched export is a deployment choice whose labeled test performance still needs measurement.
 
 For a superclass-accuracy experiment, focus on the root head. M2, M3, and their blend share that head. A reasonable next test is to compare a finer-patch frozen ViT-B/16 with ViT-B/32 using the same known-class calibration setup and held-out sets. Preserve the ViT-B/32 comparison for the report.
+
+## 12. Frozen backbone comparison
+
+We tested whether the finer-patch OpenAI CLIP ViT-B/16 features improve M3 over ViT-B/32. The experiment holds the M3 tree, prompts, full-image preprocessing, splits, and fitting and decoding protocol fixed. We independently refit the heads and calibrators on each feature cache. A follow-up keeps B/32 throughout the superclass head and uses B/16 for all subclass decisions, including the semantic branches.
+
+The subclass comparison uses the same decoded novel-rate target on each scored half of the main validation split. It reweights seen and held-out subclass accuracy to the measured test mix of 21.26% and 78.74%. The superclass comparison separately uses root-only LOSO predictions at the same decoded novel-rate target per held-superclass fold. The estimate of overall LOSO accuracy reweights the two strata to 71.72% seen and 28.28% novel. The largest realized differences in reject rates between backbones were 0.034 points at the root and 0.101 points for subclasses. Class-count transfer and the composition of the actual unseen test pool still limit the proxy.
+
+### Shared split, three paired seeds
+
+| M3 features, root / subclass | LOSO seen superclass | LOSO novel superclass | Test-weighted LOSO superclass | Estimated subclass | Seen subclass | Novel subclass |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| B/32 / B/32 | 97.33% | 98.98% | 97.80% | 80.08% | 79.57% | 80.22% |
+| B/16 / B/16 | 94.69% | 97.88% | 95.60% | 81.02% | 80.38% | 81.20% |
+| B/32 / B/16 | 97.33% | 98.98% | 97.80% | 81.52% | 80.91% | 81.69% |
+
+Full B/16 lowered both superclass accuracies on all three shared seeds. The mixed tree keeps the B/32 root and preserves every measured superclass result on the four holdout sets. Its shared-split closed-set subclass accuracy is 94.35%, equal to the B/32 reference when rounded. Its gains show up when the model is allowed to reject.
+
+### Robustness to the held-out subclasses
+
+| Held-out class set | B/32 estimated subclass accuracy | B/16 estimated subclass accuracy | Mixed estimated subclass accuracy | Mixed gain |
+| --- | ---: | ---: | ---: | ---: |
+| Shared | 80.08% | 81.02% | 81.52% | +1.44 pp |
+| 101 | 69.63% | 72.22% | 73.30% | +3.66 pp |
+| 102 | 71.22% | 70.57% | 71.39% | +0.17 pp |
+| 103 | 71.43% | 72.56% | 73.89% | +2.46 pp |
+
+The mixed model gains 1.93 percentage points on average and wins 10 of 12 paired comparisons. Shared-split differences are +2.24, +2.22 and −0.12 points, and the set-102 mean is close. These are repeated holdouts of the same course release. The mixed model was motivated by inspecting the first comparison. [Per-seed results](runs/backbone/paired_results.csv)
+
+### Reproduction and candidate
+
+The extraction uses `open_clip_torch==4.3.0` and the OpenAI B/16 checkpoint. Use the plain `ViT-B-16` architecture name to match the GELU configuration used by the committed B/32 cache. Re-extracting 33 B/32 training images and the 87 subclass text embeddings with the corresponding GELU model gave minimum cosine agreement 0.9999999 with the existing cache. The `openai` B/16 tag gave the same minimum agreement as the verified OpenAI weight file on an image and text subset. [OpenAI CLIP checkpoints](https://github.com/openai/CLIP/blob/main/clip/clip.py)
+
+```bash
+D=Released_Data_NNDL_2025
+P=.venv/bin/python
+"$P" phase1_starter.py extract --data "$D" --train_dir "$D/train_images" \
+  --out feats_b16 --arch ViT-B-16 --pretrained openai --bs 64 --device mps
+"$P" hierarchy.py --data "$D" --models m3 --validation-only \
+  --out runs/backbone/local/b32
+"$P" hierarchy.py --data "$D" --feats feats_b16 --models m3 --validation-only \
+  --out runs/backbone/local/b16
+"$P" hierarchy.py --data "$D" --feats feats_b16 --root-feats feats_c1 --models m3 \
+  --validation-only --out runs/backbone/local/mixed
+```
+
+Use `--device cuda` or `--device cpu` on a compatible machine. For the alternate sets, pass `--splits` with the three holdouts reproduced using the subclass IDs in Section 11. The `rate_match` rows are the ones reported here.
+
+To prepare the test candidate with the same hard novelty-rate targets measured directly from the archived first-submission CSV:
+
+```bash
+"$P" phase1_starter.py extract --data "$D" --test_dir "$D/test_images" \
+  --out feats_b16 --arch ViT-B-16 --pretrained openai --bs 64 --device mps
+"$P" hierarchy.py --data "$D" --feats feats_b16 --root-feats feats_c1 --models m3 \
+  --target-sup 0.2646690518783542 --target-sub 0.8224508050089445 \
+  --no-mean-match --out runs/backbone/local/mixed_test
+```
+
+The validated file has 11,180 rows and 2,960 novel superclass and 9,195 novel subclass labels. The archive has 2,959 and 9,195. The mixed candidate has identical superclass labels to the pure B/32 control exported with the same targets. Compared with the archived first submission, it changes one superclass label and 1,199 subclass labels. Any test improvement still needs a graded submission.
