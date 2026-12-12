@@ -479,7 +479,7 @@ image,superclass_index,subclass_index
 477.jpg,1,87
 478.jpg,1,87
 479.jpg,2,87
-480.jpg,2,87
+480.jpg,2,33
 481.jpg,1,87
 482.jpg,3,87
 483.jpg,0,87
@@ -553,7 +553,7 @@ image,superclass_index,subclass_index
 551.jpg,2,87
 552.jpg,0,80
 553.jpg,3,87
-554.jpg,0,87
+554.jpg,0,59
 555.jpg,2,68
 556.jpg,2,87
 557.jpg,0,87
@@ -658,7 +658,7 @@ image,superclass_index,subclass_index
 656.jpg,2,87
 657.jpg,2,87
 658.jpg,2,15
-659.jpg,1,87
+659.jpg,3,87
 660.jpg,2,87
 661.jpg,0,87
 662.jpg,0,78
@@ -1676,7 +1676,7 @@ image,superclass_index,subclass_index
 1674.jpg,2,87
 1675.jpg,2,87
 1676.jpg,0,42
-1677.jpg,0,87
+1677.jpg,3,87
 1678.jpg,2,87
 1679.jpg,2,87
 1680.jpg,2,68
@@ -1880,7 +1880,7 @@ image,superclass_index,subclass_index
 1878.jpg,0,87
 1879.jpg,0,73
 1880.jpg,3,87
-1881.jpg,1,87
+1881.jpg,1,2
 1882.jpg,0,87
 1883.jpg,3,87
 1884.jpg,0,87
@@ -2457,7 +2457,7 @@ image,superclass_index,subclass_index
 2455.jpg,3,87
 2456.jpg,0,20
 2457.jpg,3,87
-2458.jpg,1,87
+2458.jpg,1,9
 2459.jpg,1,87
 2460.jpg,3,87
 2461.jpg,2,87
@@ -3916,7 +3916,7 @@ image,superclass_index,subclass_index
 3914.jpg,3,87
 3915.jpg,3,87
 3916.jpg,0,83
-3917.jpg,1,87
+3917.jpg,1,46
 3918.jpg,0,8
 3919.jpg,1,87
 3920.jpg,0,87
@@ -4767,7 +4767,7 @@ image,superclass_index,subclass_index
 4765.jpg,0,40
 4766.jpg,2,87
 4767.jpg,3,87
-4768.jpg,1,87
+4768.jpg,1,38
 4769.jpg,1,9
 4770.jpg,2,87
 4771.jpg,1,87
@@ -5150,7 +5150,7 @@ image,superclass_index,subclass_index
 5148.jpg,0,87
 5149.jpg,1,87
 5150.jpg,3,87
-5151.jpg,0,87
+5151.jpg,0,16
 5152.jpg,0,87
 5153.jpg,0,87
 5154.jpg,2,58
@@ -6044,7 +6044,7 @@ image,superclass_index,subclass_index
 6042.jpg,0,87
 6043.jpg,0,87
 6044.jpg,1,85
-6045.jpg,2,87
+6045.jpg,2,55
 6046.jpg,0,87
 6047.jpg,0,87
 6048.jpg,1,87
@@ -6217,7 +6217,7 @@ image,superclass_index,subclass_index
 6215.jpg,1,87
 6216.jpg,0,87
 6217.jpg,3,87
-6218.jpg,2,87
+6218.jpg,2,13
 6219.jpg,1,87
 6220.jpg,3,87
 6221.jpg,0,87
@@ -7109,7 +7109,7 @@ image,superclass_index,subclass_index
 7107.jpg,2,87
 7108.jpg,2,87
 7109.jpg,2,87
-7110.jpg,1,87
+7110.jpg,1,10
 7111.jpg,1,87
 7112.jpg,2,87
 7113.jpg,3,87
@@ -7470,7 +7470,7 @@ image,superclass_index,subclass_index
 7468.jpg,2,87
 7469.jpg,1,87
 7470.jpg,1,87
-7471.jpg,0,87
+7471.jpg,0,11
 7472.jpg,0,82
 7473.jpg,3,87
 7474.jpg,3,87
@@ -8251,7 +8251,7 @@ image,superclass_index,subclass_index
 8249.jpg,1,87
 8250.jpg,2,87
 8251.jpg,1,87
-8252.jpg,0,87
+8252.jpg,0,11
 8253.jpg,0,87
 8254.jpg,0,87
 8255.jpg,2,87
@@ -8509,7 +8509,7 @@ image,superclass_index,subclass_index
 8507.jpg,0,56
 8508.jpg,0,87
 8509.jpg,1,87
-8510.jpg,0,87
+8510.jpg,0,11
 8511.jpg,0,16
 8512.jpg,2,87
 8513.jpg,0,87
@@ -8867,7 +8867,7 @@ image,superclass_index,subclass_index
 8865.jpg,3,87
 8866.jpg,1,87
 8867.jpg,0,87
-8868.jpg,0,87
+8868.jpg,0,73
 8869.jpg,2,87
 8870.jpg,3,87
 8871.jpg,1,87
@@ -9644,7 +9644,7 @@ image,superclass_index,subclass_index
 9642.jpg,0,87
 9643.jpg,0,87
 9644.jpg,0,87
-9645.jpg,0,87
+9645.jpg,3,87
 9646.jpg,0,86
 9647.jpg,3,87
 9648.jpg,1,87
@@ -9769,7 +9769,7 @@ image,superclass_index,subclass_index
 9767.jpg,2,87
 9768.jpg,0,87
 9769.jpg,2,87
-9770.jpg,2,87
+9770.jpg,3,87
 9771.jpg,0,87
 9772.jpg,2,87
 9773.jpg,2,87
@@ -10584,7 +10584,7 @@ image,superclass_index,subclass_index
 10582.jpg,2,87
 10583.jpg,3,87
 10584.jpg,3,87
-10585.jpg,2,87
+10585.jpg,2,39
 10586.jpg,1,87
 10587.jpg,1,87
 10588.jpg,2,15

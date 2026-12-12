@@ -165,7 +165,7 @@ image,superclass_index,subclass_index
 163.jpg,0,87
 164.jpg,2,87
 165.jpg,0,87
-166.jpg,0,87
+166.jpg,0,82
 167.jpg,2,87
 168.jpg,2,87
 169.jpg,2,87
@@ -658,7 +658,7 @@ image,superclass_index,subclass_index
 656.jpg,2,87
 657.jpg,2,87
 658.jpg,2,15
-659.jpg,1,87
+659.jpg,3,87
 660.jpg,2,87
 661.jpg,0,87
 662.jpg,0,78
@@ -1284,7 +1284,7 @@ image,superclass_index,subclass_index
 1282.jpg,2,87
 1283.jpg,0,11
 1284.jpg,1,87
-1285.jpg,1,87
+1285.jpg,1,64
 1286.jpg,1,87
 1287.jpg,0,41
 1288.jpg,0,86
@@ -1676,7 +1676,7 @@ image,superclass_index,subclass_index
 1674.jpg,2,87
 1675.jpg,2,87
 1676.jpg,0,42
-1677.jpg,0,87
+1677.jpg,3,87
 1678.jpg,2,87
 1679.jpg,2,87
 1680.jpg,2,68
@@ -3574,7 +3574,7 @@ image,superclass_index,subclass_index
 3572.jpg,3,87
 3573.jpg,2,87
 3574.jpg,2,87
-3575.jpg,2,87
+3575.jpg,2,3
 3576.jpg,2,87
 3577.jpg,2,87
 3578.jpg,0,41
@@ -6886,7 +6886,7 @@ image,superclass_index,subclass_index
 6884.jpg,1,87
 6885.jpg,1,87
 6886.jpg,1,87
-6887.jpg,0,87
+6887.jpg,0,27
 6888.jpg,3,87
 6889.jpg,1,87
 6890.jpg,0,87
@@ -7839,7 +7839,7 @@ image,superclass_index,subclass_index
 7837.jpg,1,87
 7838.jpg,2,58
 7839.jpg,2,87
-7840.jpg,0,87
+7840.jpg,0,86
 7841.jpg,0,87
 7842.jpg,0,87
 7843.jpg,1,87
@@ -8378,7 +8378,7 @@ image,superclass_index,subclass_index
 8376.jpg,2,87
 8377.jpg,1,87
 8378.jpg,0,42
-8379.jpg,2,87
+8379.jpg,2,13
 8380.jpg,0,87
 8381.jpg,2,87
 8382.jpg,2,87
@@ -9752,7 +9752,7 @@ image,superclass_index,subclass_index
 9750.jpg,0,87
 9751.jpg,1,2
 9752.jpg,1,87
-9753.jpg,0,87
+9753.jpg,0,83
 9754.jpg,1,87
 9755.jpg,1,87
 9756.jpg,2,67
@@ -9769,7 +9769,7 @@ image,superclass_index,subclass_index
 9767.jpg,2,87
 9768.jpg,0,87
 9769.jpg,2,87
-9770.jpg,2,87
+9770.jpg,3,87
 9771.jpg,0,87
 9772.jpg,2,87
 9773.jpg,2,87
@@ -10352,7 +10352,7 @@ image,superclass_index,subclass_index
 10350.jpg,0,87
 10351.jpg,3,87
 10352.jpg,1,87
-10353.jpg,0,87
+10353.jpg,0,78
 10354.jpg,3,87
 10355.jpg,1,87
 10356.jpg,1,87
@@ -11138,7 +11138,7 @@ image,superclass_index,subclass_index
 11136.jpg,0,87
 11137.jpg,3,87
 11138.jpg,1,87
-11139.jpg,0,87
+11139.jpg,0,42
 11140.jpg,1,87
 11141.jpg,3,87
 11142.jpg,0,26
