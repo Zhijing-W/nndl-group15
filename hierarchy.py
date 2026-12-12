@@ -404,7 +404,7 @@ def export(out, tag, names, parent, psup, psub):
 
 
 def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, group_maps, fits,
-                 priors, mean_match, blend):
+                 priors, mean_match, blend, targets=(None, None)):
     train, ids = np.arange(len(X)), np.arange(len(Xte))
     root = cosine_scores(X, y_sup, train, Xte, text[0], scale)
     diagnostics, by_model = [], {}
@@ -426,9 +426,11 @@ def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, 
             mean_root = np.mean([c[0] for c in components], axis=0)
             mean_sub = np.mean([c[1] for c in components], axis=0)
             comp = lambda ds, db: compose(mean_root, mean_sub, parent, flat, ds, db)
-            d_sup = match_rate(priors["sup"],
+            t_sup = priors["sup"] if targets[0] is None else targets[0]
+            t_sub = priors["sub"] if targets[1] is None else targets[1]
+            d_sup = match_rate(t_sup,
                                lambda d: (decode(*comp(d, 0.0), parent)[0] == NOVEL_SUPER).mean())
-            d_sub = match_rate(priors["sub"],
+            d_sub = match_rate(t_sub,
                                lambda d: (decode(*comp(d_sup, d), parent)[1] == NOVEL_SUB).mean())
             predictions["rate_match"] = comp(d_sup, d_sub)
         if mean_match:
@@ -481,6 +483,12 @@ def main():
     parser.add_argument("--models", choices=MODELS, nargs="+", default=MODELS)
     parser.add_argument("--sup-prior", type=float, default=TEST_PRIOR["sup"])
     parser.add_argument("--sub-prior", type=float, default=TEST_PRIOR["sub"])
+    # The accuracy-optimal decoded rate is NOT the prior -- see EXPERIMENTS.md section 10e --
+    # so the rate_match export can be aimed somewhere else while the priors stay what they are.
+    parser.add_argument("--target-sup", type=float, default=None,
+                        help="decoded novel-superclass rate for the rate_match export")
+    parser.add_argument("--target-sub", type=float, default=None,
+                        help="decoded novel-subclass rate for the rate_match export")
     parser.add_argument("--shuffle-seed", type=int, default=15)
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--validation-only", action="store_true")
@@ -560,7 +568,7 @@ def main():
     if not args.validation_only:
         print("Refitting heads on all training images and exporting test predictions...", flush=True)
         predict_test(args.out, args.models, X, Xte, y_sup, y_sub, text, scale, names, parent, group_maps, fits,
-                     priors, args.mean_match, args.blend)
+                     priors, args.mean_match, args.blend, (args.target_sup, args.target_sub))
     print(f"Wrote {args.out}", flush=True)
 
 

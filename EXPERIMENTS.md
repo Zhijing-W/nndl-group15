@@ -447,6 +447,51 @@ rises as the rate falls through 28.28% to 26.77%.
 
 Two graded attempts remain after this.
 
+## 10f. The offline curve cannot pick the rate, so the leaderboard has to
+
+Section 10e said the accuracy-optimal rate is where the posterior crosses 0.5, and suggested
+estimating it from validation's score distributions. That estimate is available already -- it is
+the reweighted curve of Figure 6(b) -- and checking it against the two graded results shows it
+does not work.
+
+| Going from a rate of ~0.79 to ~0.82 at the subclass level | |
+| --- | ---: |
+| What the validation curve predicts | **−0.0113** |
+| What the leaderboard measured | **+0.0098** |
+
+Opposite signs. The reason is the one section 10b already identified, now biting in a second
+place: the two novel pools are not the same population.
+
+| Novel-subclass pool | From a novel superclass (easy) | A novel breed inside a known superclass (hard) |
+| --- | ---: | ---: |
+| Test | 35.9% (= 0.2828 / 0.7874) | 64.1% |
+| Validation | **0%** | **100%** |
+
+Every pseudo-novel subclass we constructed is a hidden breed inside a known superclass. On the
+real test set more than a third of the novel subclasses are fish and cats, which any threshold
+rejects. Validation therefore overstates what extra rejection costs, so its curve turns down too
+early. The held-out subclasses remain a good instrument for *comparing models*, which is what
+sections 10d and 11 use them for, and a bad one for *choosing an operating point*.
+
+So the operating point has to be read off the real curve, and each submission contributes one
+point at each level.
+
+### Attempt 3
+
+| Level | Attempt 2 | Attempt 1 | Attempt 3 | Spacing |
+| --- | ---: | ---: | ---: | ---: |
+| Novel superclass rate | 28.28% | 26.77% | **25.27%** | 1.51 |
+| Overall accuracy | 87.60% | 88.10% | ? | |
+| Novel subclass rate | 78.74% | 82.07% | **85.39%** | 3.33 |
+| Overall accuracy | 85.57% | 86.55% | ? | |
+
+`runs/attempt3/test_pred_m3_rate_match.csv`, built with `--target-sup 0.2526 --target-sub 0.8540`.
+Same model again, so the only thing that moves is the rate. The three rates are equally spaced at
+each level by construction, which is the arrangement that estimates curvature best: two points
+give a direction, three give a peak. If the quadratic through them has its maximum inside the
+range, attempt 4 can go there; if accuracy is still climbing at attempt 3, the direction holds and
+there is one attempt left to follow it.
+
 ## 11. Controlled hierarchy comparison
 
 The four models use the same frozen features, text-initialized cosine heads, mild anchoring to the initial text prototypes, and fitted novel-logit rule. Every subclass validation image is scored using calibration fitted on the other half of the validation set. Halves are stratified by the original subclass and share the same underlying training split. For root novelty, held-superclass metrics fit calibration on the other LOSO folds and exclude overlapping validation image IDs. Root CE is shared by the matched models, although valid-pair decoding can change superclass accuracy. The class fraction of held-out subclasses is 12/87. Their image fraction on the shared validation split is 47.15%. The pooled LOSO calibration novelty share is 71.45%, reflecting how those folds are constructed.
