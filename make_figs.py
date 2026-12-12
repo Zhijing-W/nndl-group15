@@ -11,6 +11,10 @@ fig2_prior       prior-shift sensitivity from prior_sweep_*.csv.
 fig3_transductive  the controlled K-shift experiment (kshift.csv) and the effect of the
                  one-scalar transductive correction on the real test set.
 fig4_hierarchies M1 / M2 / M3 / shuffled control, drawn to scale of the real class counts.
+fig5_per_superclass  the grouping only touches reptile, and so does the effect; bird and dog
+                 are untouched in both trees and serve as controls. Reads --hier.
+fig6_rate_sweep  forcing the novel-subclass rate end to end: where the accuracy optimum sits
+                 relative to the batch's true novel share. Reads --hier.
 """
 import argparse
 import os
@@ -270,12 +274,105 @@ def fig_transductive(a):
     print("fig3_transductive: ok")
 
 
+# --------------------------------------------------------------------- fig 5
+def fig_per_superclass(a):
+    """M3 adds groups inside reptile only, so bird and dog are byte-identical to M2 in both the
+    semantic and the shuffled tree. They are controls, and the aggregate number buries them."""
+    d = pd.read_csv(os.path.join(a.hier, "val_per_seed.csv"))
+    d = d[d.calibration == "rate_match"]
+    sups = ["bird", "dog", "reptile"]
+    models = [("m2", "M2 (no groups)"), ("m3", "M3 (WordNet)"), ("m3_shuffled", "shuffled")]
+    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(6.8, 2.6), gridspec_kw={"width_ratios": [1.3, 1]})
+
+    x = np.arange(len(sups))
+    for i, (m, lab) in enumerate(models):
+        g = d[d.model == m]
+        mu = [g[f"{s_}_sub_novel_auroc"].mean() for s_ in sups]
+        sd = [g[f"{s_}_sub_novel_auroc"].std(ddof=0) for s_ in sups]
+        ax.bar(x + (i - 1) * 0.27, mu, 0.27, yerr=sd, capsize=2, label=lab,
+               color=[C_SEEN, C_ACC, "#a0aec0"][i],
+               error_kw=dict(lw=0.7, ecolor="0.35"))
+    ax.set_xticks(x)
+    ax.set_xticklabels(["bird", "dog", "reptile"], fontsize=8)
+    for i, note in enumerate(["no groups", "no groups", "4 snakes,\n11 lizards"]):
+        ax.annotate(note, (i, 0), xytext=(0, -26), textcoords="offset points",
+                    ha="center", va="top", fontsize=6.3, color="0.4")
+    ax.set_ylim(0.6, 1.06)
+    ax.set_ylabel("novelty AUROC")
+    ax.set_title("(a) the grouping only touches reptile,\nand so does the effect", fontsize=8)
+    ax.legend(frameon=False, fontsize=6.6, loc="upper center", ncol=3,
+              bbox_to_anchor=(0.5, 1.0), columnspacing=1.0, handlelength=1.2)
+
+    g3 = d[d.model == "m3"].set_index("seed")
+    gs = d[d.model == "m3_shuffled"].set_index("seed")
+    gap = {s_: (g3[f"{s_}_sub_novel_auroc"] - gs[f"{s_}_sub_novel_auroc"]) for s_ in sups}
+    ax2.bar(x, [gap[s_].mean() for s_ in sups], 0.5,
+            yerr=[gap[s_].std(ddof=0) for s_ in sups], capsize=3,
+            color=["#cbd5e0", "#cbd5e0", C_ACC], error_kw=dict(lw=0.8, ecolor="0.35"))
+    ax2.axhline(0, color="0.4", lw=0.8)
+    for i, s_ in enumerate(sups):
+        v = gap[s_].mean()
+        ax2.text(i, v + 0.006, f"{v:+.4f}", ha="center", fontsize=6.8)
+    ax2.set_xticks(x); ax2.set_xticklabels(sups, fontsize=7.5)
+    ax2.set_ylabel("AUROC, M3 $-$ shuffled")
+    ax2.set_title("(b) two untouched superclasses\nact as controls", fontsize=8)
+    fig.subplots_adjust(wspace=0.38)
+    fig.savefig(os.path.join(a.out, "fig5_per_superclass.pdf"))
+    fig.savefig(os.path.join(a.out, "fig5_per_superclass.png"))
+    plt.close(fig)
+    print("fig5_per_superclass:", {s_: round(gap[s_].mean(), 4) for s_ in sups})
+
+
+# --------------------------------------------------------------------- fig 6
+def fig_rate_sweep(a, val_share=0.4715):
+    f = os.path.join(a.hier, "rate_sweep.csv")
+    if not os.path.exists(f):
+        print("fig6_rate_sweep: no rate_sweep.csv, skipped")
+        return
+    d = pd.read_csv(f)
+    d = d[d.model == "m3"].groupby("target").mean(numeric_only=True).reset_index()
+    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(6.8, 2.6))
+
+    ax.plot(d.target, d.acc_seen, "-", color=C_SEEN, lw=1.4, label="images with a seen subclass")
+    ax.plot(d.target, d.acc_novel, "-", color=C_NOVEL, lw=1.4, label="images with a novel subclass")
+    ax.plot(d.target, d.acc_on_val, "-", color=C_ACC, lw=1.8, label="all validation images")
+    i = d.acc_on_val.idxmax()
+    ax.plot(d.target[i], d.acc_on_val[i], "*", color=C_ACC, ms=11, mec="white", mew=0.6, zorder=5)
+    ax.axvline(val_share, color="0.3", ls=":", lw=1)
+    ax.text(val_share - 0.02, 1.02, f"true novel share {val_share:.3f}", rotation=90,
+            fontsize=6.5, color="0.3", ha="right", va="top")
+    ax.set_xlabel("novel-subclass rate we force")
+    ax.set_ylabel("accuracy")
+    ax.set_ylim(0, 1.05)
+    ax.set_title("(a) the optimum sits at the true share", fontsize=8)
+    ax.legend(frameon=False, fontsize=6.3, loc="lower left")
+
+    ax2.plot(d.target, d.acc_at_test_prior, "-", color=C_ACC, lw=1.8)
+    j = d.acc_at_test_prior.idxmax()
+    ax2.plot(d.target[j], d.acc_at_test_prior[j], "*", color=C_ACC, ms=11, mec="white", mew=0.6,
+             zorder=5)
+    ax2.axvline(ps.TEST_PRIOR["sub"], color="0.3", ls=":", lw=1)
+    ax2.text(ps.TEST_PRIOR["sub"] - 0.015, 0.58, f"test prior {ps.TEST_PRIOR['sub']:.4f}",
+             rotation=90, fontsize=6.5, color="0.3", ha="right")
+    ax2.set_xlabel("novel-subclass rate we force")
+    ax2.set_ylabel("accuracy reweighted to the test prior")
+    ax2.set_ylim(0.55, 0.92)
+    ax2.set_title("(b) reweighting is not the same as\nhaving that mix", fontsize=8)
+    fig.subplots_adjust(wspace=0.34)
+    fig.savefig(os.path.join(a.out, "fig6_rate_sweep.pdf"))
+    fig.savefig(os.path.join(a.out, "fig6_rate_sweep.png"))
+    plt.close(fig)
+    print(f"fig6_rate_sweep: plain optimum at {d.target[i]:.2f} (true {val_share:.4f}); "
+          f"reweighted optimum at {d.target[j]:.2f}")
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--data", default="Released_Data_NNDL_2025")
     p.add_argument("--feats", default="feats_c1")
     p.add_argument("--splits", default="splits.json")
     p.add_argument("--runs", default="runs/m1")
+    p.add_argument("--hier", default="runs/hierarchy")
     p.add_argument("--out", default="figs")
     a = p.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -283,3 +380,8 @@ if __name__ == "__main__":
     fig_prior(a)
     fig_transductive(a)
     fig_hierarchies(a)
+    if os.path.isdir(a.hier):
+        fig_per_superclass(a)
+        fig_rate_sweep(a)
+    else:
+        print(f"{a.hier} missing, skipping the hierarchy figures")

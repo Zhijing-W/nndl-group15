@@ -328,6 +328,65 @@ reliably help, the semantics of the grouping do.**
 calibration changed, so the difference between the two graded results isolates the effect of
 matching the decoded rate on real test data. Three attempts remain after it.
 
+## 10d. Where the effect actually is, and where the optimum actually is
+
+### The grouping only touches reptile, and so does the effect
+
+M3 adds WordNet groups inside reptile and nowhere else: bird and dog keep 29 flat leaves in both
+the semantic tree and the shuffled control. They are not filler, they are **controls**, and the
+aggregate +0.0334 buries them.
+
+![Per-superclass effect of the grouping](figs/fig5_per_superclass.png)
+
+> **Figure 5** Novelty AUROC per superclass, three seeds, at the matched decoded rate.
+> (a) M2, M3 and the shuffled control. (b) M3 minus shuffled.
+
+| Novelty AUROC | bird | dog | reptile |
+| --- | ---: | ---: | ---: |
+| M2, no groups | 0.9695 | 0.8884 | 0.7677 |
+| M3, WordNet groups | 0.9698 | 0.8895 | **0.8258** |
+| M3 shuffled | 0.9701 | 0.8892 | **0.7140** |
+| **M3 − shuffled** | **−0.0004** | **+0.0003** | **+0.1118** |
+
+The two superclasses the manipulation does not reach move by 0.0004 and 0.0003. The one it does
+reach moves by 0.1118, roughly 280 times as much. Closed-set accuracy behaves the same way:
+0.9200 against 0.8755 in reptile, identical in bird and dog. This upgrades the claim from a
+correlation observed in an average to a manipulation with two internal controls, and it is a far
+stronger statement of the project's thesis than the aggregate number.
+
+It also explains *why* reptile is where grouping pays. Reptile has by far the worst novelty AUROC
+of the three (0.77 against 0.97 and 0.89), because the class mixes snakes, lizards, turtles,
+crocodilians, amphibians and a triceratops. A heterogeneous parent makes "none of my children"
+a vague question; splitting it into snakes and lizards makes it a sharp one.
+
+### Forcing the rate end to end
+
+Everything above rests on the claim that setting the decoded novel rate to the batch's true novel
+share is near the accuracy optimum. `hierarchy.py --rate-sweep` measures it instead of asserting
+it: the rate is forced from 0.05 to 0.95 and the cost recorded at each setting.
+
+![Accuracy against the forced novel-subclass rate](figs/fig6_rate_sweep.png)
+
+> **Figure 6** M3, three seeds. (a) Accuracy on validation's own composition. (b) The same runs
+> reweighted to the measured test prior. Stars mark the optima; dotted lines mark the true shares.
+
+**Where the test is clean, the claim holds.** On validation's own composition the overall accuracy
+peaks at a forced rate of 0.50 against a true share of 0.4715 — one grid step away — and the curve
+is flat there: 0.7971 at 0.45 against 0.8006 at the peak, a difference of 0.0035. Being a few
+points wrong about the prior costs almost nothing.
+
+**Reweighting is not the same as having that mix.** Reweighted to the test prior the optimum moves
+to 0.70, below 0.7874, because the novel side saturates: between 0.70 and 0.80 novel accuracy rises
+only 0.027 while seen accuracy falls 0.16. But this reweighting changes the *weights* of the two
+groups without changing their *difficulty*, and validation's novel pool is entirely hidden breeds
+inside known superclasses, while the real one is 36% novel superclasses. So panel (b) is not a
+clean estimate of the test-time optimum, and we do not treat it as one.
+
+The only clean measurement of the real operating curve is the leaderboard itself. Attempt 1 gives
+one point, a forced rate of 82.07% with seen 59.07% and novel 93.97%. Attempt 2 at the measured
+78.74% gives a second, which is a further reason to spend it on the same model with only the
+calibration changed.
+
 ## 11. Controlled hierarchy comparison
 
 The four models use the same frozen features, text-initialized cosine heads, mild anchoring to the initial text prototypes, and fitted novel-logit rule. Every subclass validation image is scored using calibration fitted on the other half of the validation set. Halves are stratified by the original subclass and share the same underlying training split. For root novelty, held-superclass metrics fit calibration on the other LOSO folds and exclude overlapping validation image IDs. Root CE is shared by the matched models, although valid-pair decoding can change superclass accuracy. The class fraction of held-out subclasses is 12/87. Their image fraction on the shared validation split is 47.15%. The pooled LOSO calibration novelty share is 71.45%, reflecting how those folds are constructed.

@@ -313,6 +313,47 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
     return results, (root_params, source_super, test_params)
 
 
+def rate_sweep(seed, split, model, X, y_sup, y_sub, text, scale, parent, group_maps, priors,
+               targets=np.round(np.arange(0.05, 0.96, 0.05), 2)):
+    """Force the decoded novel-subclass rate to each target and record what it costs.
+
+    One knob, swept end to end. The claim the project rests on is that setting the decoded rate
+    to the batch's true novel share is near the accuracy optimum; this measures that instead of
+    asserting it, and shows how sharp the optimum is, which is what decides whether an error in
+    the prior matters. Calibration is still cross-fitted across the two halves, so no image is
+    scored with a shift chosen on itself."""
+    train, val = (split["main"][k] for k in ("train", "val"))
+    root = cosine_scores(X, y_sup, train, X[val], text[0], scale)
+    root_params, _ = fit_root(root_scores(X, y_sup, split["loso"], text[0], scale))
+    root_prob = root.predict(np.arange(len(val)), root_params)
+    truth = np.where(np.isin(y_sub[val], y_sub[train]), y_sub[val], NOVEL_SUB)
+    folds = list(StratifiedKFold(n_splits=2, shuffle=True, random_state=seed).split(val, y_sub[val]))
+    flat = model == "m1"
+    heads = subclass_heads(model, X, y_sub, train, X[val], y_sub[val], text[1], scale, parent,
+                           group_maps.get(model, {}))
+    seen = truth != NOVEL_SUB
+    rows = []
+    for t in targets:
+        sup = np.empty((len(val), N_SUPER + 1))
+        sub = np.empty((len(val), N_SUB + 1))
+        for cal, score in folds:
+            params = {node: head.fit(cal) for node, head in heads.items()}
+            sub_prob = subclass_probabilities(heads, score, params)
+            r = root_prob[score]
+            d = match_rate(t, lambda x: (decode(*compose(r, sub_prob, parent, flat, 0.0, x),
+                                                parent)[1] == NOVEL_SUB).mean())
+            sup[score], sub[score] = compose(r, sub_prob, parent, flat, 0.0, d)
+        pc = decode(sup, sub, parent)[1]
+        a_seen = float((pc[seen] == truth[seen]).mean())
+        a_novel = float((pc[~seen] == NOVEL_SUB).mean())
+        rows.append(dict(seed=seed, model=model, target=float(t),
+                         decoded=float((pc == NOVEL_SUB).mean()),
+                         acc_seen=a_seen, acc_novel=a_novel,
+                         acc_on_val=float((pc == truth).mean()),
+                         acc_at_test_prior=(1 - priors["sub"]) * a_seen + priors["sub"] * a_novel))
+    return rows, float((~seen).mean())
+
+
 def match_rate(target, decoded_rate_at_shift, bound=40.0, iters=60):
     """Shift the novel score so the DECODED novel rate equals target.
 
@@ -443,6 +484,9 @@ def main():
     parser.add_argument("--shuffle-seed", type=int, default=15)
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--validation-only", action="store_true")
+    parser.add_argument("--rate-sweep", nargs="*", default=None, metavar="MODEL",
+                        help="also sweep the forced novel-subclass rate for these models "
+                             "(default m3) and write rate_sweep.csv")
     parser.add_argument("--mean-match", action=argparse.BooleanOptionalAction, default=True,
                         help="Export the soft test-prior matched candidate (always scored offline)")
     parser.add_argument("--blend", action="store_true", help="Also score and export the equal-weight M2/M3 blend")
@@ -493,6 +537,26 @@ def main():
     # difference is between models rather than between operating points. Under 'prior' the models
     # reject at different rates and M1 appears to win on accuracy purely because it rejects most.
     paired_report(df, metric="est_sub_acc", calibration="rate_match", higher_is_better=True)
+    if args.rate_sweep is not None:
+        sweep, shares = [], []
+        for m in (args.rate_sweep or ["m3"]):
+            for seed, parts in sorted(split["seeds"].items()):
+                rows, share = rate_sweep(seed, parts, m, X, y_sup, y_sub, text, scale, parent,
+                                         group_maps, priors)
+                sweep.extend(rows)
+                shares.append(share)
+        sw = pd.DataFrame(sweep)
+        sw.to_csv(args.out / "rate_sweep.csv", index=False)
+        mean = sw.groupby(["model", "target"]).mean(numeric_only=True).reset_index()
+        print(f"\nRate sweep written to {args.out / 'rate_sweep.csv'}. "
+              f"Validation's own novel-subclass share: {np.mean(shares):.4f}")
+        for m, g in mean.groupby("model"):
+            b_val = g.loc[g.acc_on_val.idxmax()]
+            b_tst = g.loc[g.acc_at_test_prior.idxmax()]
+            print(f"  {m}: best plain validation accuracy at forced rate {b_val.target:.2f} "
+                  f"({b_val.acc_on_val:.4f}); best when reweighted to the test prior "
+                  f"{priors['sub']:.4f} at {b_tst.target:.2f} ({b_tst.acc_at_test_prior:.4f})")
+
     if not args.validation_only:
         print("Refitting heads on all training images and exporting test predictions...", flush=True)
         predict_test(args.out, args.models, X, Xte, y_sup, y_sub, text, scale, names, parent, group_maps, fits,
