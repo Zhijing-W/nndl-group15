@@ -14,7 +14,8 @@ Zhijing Wu (zw3155) and Shun Yan (sy3208). Teaching assistant mentor: Vaishnavi.
 - Use frozen CLIP ViT-B/32 and the committed full-image feature cache. Compare M1, M2, M3, and shuffled M3 on the same splits with the same fitted novel-logit rule.
 - Use LOSO to calibrate novel superclasses. Held-out subclasses still belong to known superclasses.
 - The 12 held-out subclasses are reptile 35/57/15/63, dog 10/85/46/65, and bird 4/41/59/28. The three seeds use these same subclasses and resample seen validation images.
-- Use image-level novelty priors. The phase-1 estimates are 28% for novel superclasses and 79% for novel subclasses.
+- Use image-level novelty priors. **Measured on 2026-12-11 from leaderboard attempt 1: p_sup = 0.2828, p_sub = 0.7874.** Inverted from overall/seen/unseen accuracy, which the leaderboard reports; the identity holds for any submission. These confirm the earlier estimates from the baseline row (0.2827 / 0.7875) to three decimals.
+- **The leaderboard scores accuracy only — six figures (overall/seen/unseen x super/sub). There is no cross-entropy and no way to upload probabilities.** Confirmed by reading the site's JS bundle: `entropy`, `logloss`, `probability` and `.npy` appear zero times. Select models on accuracy, and match the predicted novel RATE rather than the mean probability. 5 graded submissions per team, stated on the page; 1 is used.
 - Keep probability outputs normalized per level. Decode valid pairs for hard labels. The superclass and subclass novel IDs are 3 and 87.
 - Write the shared results and figures alongside experiments. LoRA is outside the core scope. A five-crop check, a larger backbone, and adapters are optional after the core comparison.
 

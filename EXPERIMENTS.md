@@ -232,6 +232,49 @@ p = (overall - seen) / (novel - seen)
 
 Apply the equation separately at each label level. Rounded leaderboard numbers give an approximate prior. The estimate becomes unstable when seen and novel accuracy are close. Update the offline weighting and calibration targets using the separately inferred rates.
 
+## 10b. Leaderboard attempt 1: the priors, measured
+
+Submitted 2026-12-11, `test_pred_m3_mean_match.csv`, as `M3-WordNet-meanmatch`.
+
+| | Overall | Seen | Unseen |
+| --- | ---: | ---: | ---: |
+| Superclass | 88.10% | 92.84% | 76.08% |
+| Subclass | 86.55% | 59.07% | 93.97% |
+| *Course CLIP baseline, superclass* | 80.42% | 99.14% | 32.91% |
+| *Course CLIP baseline, subclass* | 13.10% | 60.75% | 0.24% |
+
+### The novel shares are now measured, not assumed
+
+`overall = (1 - p) * seen + p * unseen` holds for any submission, so the reported triple inverts it:
+
+| | Measured from attempt 1 | Inferred from the baseline row | Feature-space mixture estimate |
+| --- | ---: | ---: | ---: |
+| Novel superclass share | **0.2828** | 0.2827 | ~0.49 |
+| Novel subclass share | **0.7874** | 0.7875 | — |
+
+The first two agree to three decimals. That settles two open questions at once: the reverse-engineered priors were right, and the baseline row was scored on this same 11,180-image test release, not the legacy 12,377-row one. The feature-space estimate of ~0.49 was wrong, biased upward because the held-out subclasses used as its reference are poor stand-ins for real novel classes. `TEST_PRIOR` now carries the measured values.
+
+### Where the offline estimates were wrong, and in which direction
+
+| | Offline estimate | Measured | |
+| --- | ---: | ---: | --- |
+| Superclass seen | 99.27% | 92.84% | over by 6.4 |
+| Superclass unseen (LOSO proxy) | 86.08% | 76.08% | over by 10.0 |
+| Subclass seen | 78.29% | 59.07% | **over by 19.2** |
+| Subclass unseen | 82.11% | 93.97% | **under by 11.9** |
+
+The two large errors point in opposite directions and have the same cause. Our simulated novel subclasses are 12 held-out breeds inside known superclasses, which are hard to reject: a beagle still looks like a dog. The real novel-subclass pool is easier, because 0.2828 / 0.7874 = 36% of it comes from novel superclasses, where a fish is obviously none of the 87. So the proxy understated novel-subclass accuracy. At the same time the calibration over-rejected — we predicted 82.2% novel subclasses against a true 78.7% — and seen accuracy paid for it.
+
+Both errors are actionable at the same place: the predicted rates should be set to the measured 0.2828 and 0.7874. At the superclass level we under-rejected (26.5% predicted against 28.28% true), which costs unseen accuracy; at the subclass level we over-rejected, which costs seen accuracy.
+
+### Against the baseline
+
+Overall accuracy is 88.10% against 80.42% at the superclass level and 86.55% against 13.10% at the subclass level. The gain is concentrated exactly where the project aimed it: unseen superclass accuracy 76.08% against 32.91%, unseen subclass accuracy 93.97% against 0.24%. Seen accuracy is slightly below the baseline at both levels, 92.84% against 99.14% and 59.07% against 60.75%, which is the rejection trade-off the calibration makes deliberately.
+
+### What this changes
+
+The leaderboard scores accuracy only: six figures, overall / seen / unseen at each level. There is no cross-entropy and no channel for probabilities (the site's JS bundle contains no occurrence of `entropy`, `logloss`, `probability` or `.npy`). Model selection in sections 10 and 11 was argued on estimated CE, which is not scored. Those comparisons need redoing on accuracy, at a matched predicted novel rate so that the comparison is between models rather than between operating points. Four graded submissions remain.
+
 ## 11. Controlled hierarchy comparison
 
 The four models use the same frozen features, text-initialized cosine heads, mild anchoring to the initial text prototypes, and fitted novel-logit rule. Every subclass validation image is scored using calibration fitted on the other half of the validation set. Halves are stratified by the original subclass and share the same underlying training split. For root novelty, held-superclass metrics fit calibration on the other LOSO folds and exclude overlapping validation image IDs. Root CE is shared by the matched models, although valid-pair decoding can change superclass accuracy. The class fraction of held-out subclasses is 12/87. Their image fraction on the shared validation split is 47.15%. The pooled LOSO calibration novelty share is 71.45%, reflecting how those folds are constructed.
