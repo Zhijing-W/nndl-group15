@@ -492,6 +492,65 @@ give a direction, three give a peak. If the quadratic through them has its maxim
 range, attempt 4 can go there; if accuracy is still climbing at attempt 3, the direction holds and
 there is one attempt left to follow it.
 
+## 10g. Grouping the other two superclasses: M4, M5, M6
+
+The proposal grouped reptile only, so M3 leaves two thirds of the label space flat. Both of the
+others have obvious structure -- dog's terrier group alone has 13 of 29 members, more than
+reptile's lizards -- so three more trees were built, each with its own shuffled control.
+
+| | Grouping |
+| --- | --- |
+| M4 | WordNet groups in all three superclasses (bird 6, dog 4, reptile 2) |
+| M5 | k-means on the per-subclass image centroids, same group counts, centres fitted on the known subclasses only |
+| M6 | per superclass, whichever of the two actually helped |
+
+### Each superclass wants a different criterion
+
+Novelty AUROC against M2, which has no groups at all:
+
+| | bird | dog | reptile |
+| --- | ---: | ---: | ---: |
+| M3, WordNet in reptile only | +0.0003 | +0.0011 | **+0.0581** |
+| M4, WordNet everywhere | −0.0029 | **−0.0757** | +0.0579 |
+| M5, k-means everywhere | −0.0031 | **+0.0093** | **−0.0850** |
+| **M6, the better of the two per superclass** | −0.0001 | **+0.0096** | **+0.0580** |
+
+Reptile wants WordNet and is actively harmed by k-means; dog is the reverse; bird wants neither.
+
+The reason is visible in what k-means produces for reptile: with two clusters it returns one group
+of 9 and one of 20 — terrapin, mud turtle, alligator, hognose snake, Komodo dragon and triceratops
+together in the first — and misses the snake-versus-lizard split entirely. That split is both
+taxonomic and visual, which is why the WordNet name captures it. Dog is the opposite case: WordNet
+groups by breeding history, so a Maltese is a toy dog and a silky terrier is a terrier while the
+two are nearly identical at 64×64. Grouping dogs by their names costs 0.0757 of AUROC; grouping
+them by how they look gains 0.0093.
+
+So it is not that semantic grouping beats arbitrary grouping, which is what M3 against its shuffle
+showed. It is that **the grouping has to agree with the feature space**, and whether a taxonomy
+does is a property of the particular superclass, not of taxonomies in general.
+
+### M6
+
+M6 just takes the better criterion in each superclass, and the three effects add:
+
+| Estimated subclass accuracy, matched rate | |
+| --- | ---: |
+| **M6** | **0.8074 ± 0.0088** |
+| Equal M2/M3 blend | 0.8038 ± 0.0142 |
+| M3 | 0.8008 ± 0.0126 |
+| M4 | 0.7821 ± 0.0111 |
+| M2 | 0.7781 ± 0.0177 |
+| M5 | 0.7630 ± 0.0123 |
+
+M6 beats M3 on every seed (+0.0078, +0.0111, +0.0008) and its own shuffled control by 0.0406.
+It is the best model we have, ahead of the blend, and `runs/attempt3/test_pred_m6_rate_match.csv`
+is built at the attempt-3 rates. M3 stays in the comparison because bird and dog are untouched
+there, which is what makes them controls in Figure 5.
+
+Selecting the criterion per superclass on validation is a choice made on the same data the models
+are compared on, so M6's margin over M3 is optimistic. The per-superclass table above is the
+honest evidence; M6 is the model that table implies.
+
 ## 11. Controlled hierarchy comparison
 
 The four models use the same frozen features, text-initialized cosine heads, mild anchoring to the initial text prototypes, and fitted novel-logit rule. Every subclass validation image is scored using calibration fitted on the other half of the validation set. Halves are stratified by the original subclass and share the same underlying training split. For root novelty, held-superclass metrics fit calibration on the other LOSO folds and exclude overlapping validation image IDs. Root CE is shared by the matched models, although valid-pair decoding can change superclass accuracy. The class fraction of held-out subclasses is 12/87. Their image fraction on the shared validation split is 47.15%. The pooled LOSO calibration novelty share is 71.45%, reflecting how those folds are constructed.

@@ -19,17 +19,53 @@ from phase1_starter import (
     report,
 )
 
-MODELS = ("m1", "m2", "m3", "m3_shuffled")
+MODELS = ("m1", "m2", "m3", "m3_shuffled", "m4", "m4_shuffled", "m5", "m5_shuffled",
+          "m6", "m6_shuffled")
 # Scored offline in this order. 'mean_match' is the one the test export ships, so it has to be
 # in the table too: picking a model under one operating point and submitting another is not a
 # comparison. See EXPERIMENTS.md section 11.
 CALIBRATIONS = ("empirical", "prior", "mean_match", "rate_match")
-# The proposal splits reptile into two internal groups and 14 direct leaves.
-# The other superclasses have only direct leaves. IDs follow subclass_mapping.csv.
-REPTILE_GROUPS = {
-    N_SUB + 1: (35, 44, 76, 81),  # snakes
-    N_SUB + 2: (1, 13, 33, 39, 47, 48, 57, 66, 67, 71, 74),  # lizards
+# WordNet mid-level groups, by superclass. IDs follow subclass_mapping.csv.
+#
+# The proposal grouped reptile only, and M3 keeps exactly that: bird and dog stay flat in both
+# the semantic tree and its shuffled control, which is what makes them controls in Figure 5.
+# The same structure is plainly present in the other two superclasses though -- dog's terrier
+# group alone has 13 members, more than reptile's lizards -- so M4 groups all three.
+GROUPS_BY_SUPER = {
+    0: {  # bird. Two leaves stay direct: bustard (5) and ostrich (51).
+        "passerine": (14, 19, 27, 56, 59, 60, 75, 78, 83, 84),
+        "shorebird": (40, 41, 42, 73, 82),
+        "gallinaceous": (6, 8, 16, 28),
+        "bird of prey": (4, 24, 30),
+        "seabird": (11, 20, 26),
+        "rail": (80, 86),
+    },
+    1: {  # dog. Every leaf is grouped.
+        "terrier": (0, 10, 12, 17, 23, 25, 38, 45, 53, 54, 70, 77, 79),
+        "schnauzer": (2, 32, 85),
+        "hound": (36, 49, 62, 64, 65),
+        "toy dog": (7, 9, 18, 21, 22, 31, 37, 46),
+    },
+    2: {  # reptile, the proposal's set. 14 leaves stay direct.
+        "snake": (35, 44, 76, 81),
+        "lizard": (1, 13, 33, 39, 47, 48, 57, 66, 67, 71, 74),
+    },
 }
+
+
+def _numbered(by_super):
+    """Give every group a node id above the leaves, superclass by superclass."""
+    out, nxt = {}, N_SUB + 1
+    for sup in sorted(by_super):
+        for leaves in by_super[sup].values():
+            out[nxt] = tuple(leaves)
+            nxt += 1
+    return out
+
+
+REPTILE_GROUPS = _numbered({2: GROUPS_BY_SUPER[2]})
+ALL_GROUPS = _numbered(GROUPS_BY_SUPER)
+MAX_GROUPS = len(ALL_GROUPS)
 
 
 @dataclass
@@ -56,15 +92,46 @@ class Scores:
         return apply_novelty("bias", logits, params)
 
 
-def shuffle_groups(parent, held, seed):
-    """Shuffle within reptile and preserve seen/held counts in every branch."""
+def cluster_groups(X, y_sub, parent, held, seed=0):
+    """Groups from visual similarity instead of taxonomy.
+
+    WordNet splits dogs by breeding history, which is not how they look: a Maltese sits under
+    toy dog and a silky terrier under terrier, and they are nearly indistinguishable at 64x64.
+    M4 shows that grouping costs accuracy exactly there. Here k-means runs on the per-subclass
+    image centroids, with the same number of groups per superclass as the WordNet split, so the
+    only thing that changes is what decides membership. Centres are fitted on the known
+    subclasses only; the held-out ones are then routed to the nearest centre, the same
+    information the WordNet version gets from a class name."""
+    from sklearn.cluster import KMeans
+    centroid = np.stack([X[y_sub == c].mean(0) for c in range(N_SUB)])
+    centroid /= np.linalg.norm(centroid, axis=1, keepdims=True)
+    out, nxt = {}, N_SUB + 1
+    for sup in sorted(GROUPS_BY_SUPER):
+        members = np.flatnonzero(parent == sup)
+        known = np.array([c for c in members if c not in set(held)])
+        km = KMeans(len(GROUPS_BY_SUPER[sup]), n_init=10, random_state=seed).fit(centroid[known])
+        label = km.predict(centroid[members])
+        for j in range(km.n_clusters):
+            leaves = members[label == j]
+            if len(leaves) > 1:  # a singleton is just a direct leaf
+                out[nxt] = tuple(int(i) for i in leaves)
+                nxt += 1
+    return out
+
+
+def shuffle_groups(parent, held, seed, groups=None):
+    """Permute membership inside each grouped superclass, keeping every group's size and its
+    seen / held-out counts. Shuffling held and unheld leaves separately is what preserves the
+    second property, without which the control would differ in how much novelty it can fit."""
+    groups = REPTILE_GROUPS if groups is None else groups
     rng = np.random.default_rng(seed)
-    reptile = np.flatnonzero(parent == 2)
     permutation = np.arange(N_SUB)
-    for is_held in (False, True):
-        pool = reptile[np.isin(reptile, held) == is_held]
-        permutation[pool] = rng.permutation(pool)
-    return {group: tuple(sorted(permutation[list(leaves)])) for group, leaves in REPTILE_GROUPS.items()}
+    for sup in sorted({int(parent[leaves[0]]) for leaves in groups.values()}):
+        members = np.flatnonzero(parent == sup)
+        for is_held in (False, True):
+            pool = members[np.isin(members, held) == is_held]
+            permutation[pool] = rng.permutation(pool)
+    return {group: tuple(sorted(permutation[list(leaves)])) for group, leaves in groups.items()}
 
 
 def cosine_scores(X, labels, train, eval_X, text, scale):
@@ -111,7 +178,7 @@ def subclass_heads(model, X, y, train, eval_X, eval_labels, text, scale, parent,
     if model == "m1":
         return {None: local_scores(X, y, train, eval_X, eval_labels, text, scale, routes, routes)}
 
-    prototypes = np.zeros((N_SUB + len(REPTILE_GROUPS) + 1, text.shape[1]), dtype=text.dtype)
+    prototypes = np.zeros((N_SUB + 2 * MAX_GROUPS + 1, text.shape[1]), dtype=text.dtype)
     prototypes[:N_SUB] = text
     known = np.unique(y[train])
     heads = {}
@@ -252,8 +319,8 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
     # with parameters fit on the other half, stratified by original subclass.
     folds = list(StratifiedKFold(n_splits=2, shuffle=True, random_state=seed).split(val, y_sub[val]))
     results, test_params, by_model = [], {}, {}
-    severity_groups = np.arange(N_SUB)
-    for group, leaves in REPTILE_GROUPS.items():
+    severity_groups = np.arange(N_SUB)  # one fixed yardstick for every model
+    for group, leaves in ALL_GROUPS.items():
         severity_groups[list(leaves)] = group
 
     for model in models:
@@ -294,7 +361,7 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
         by_model[model] = predictions
         test_params[model] = ({node: head.fit(np.arange(len(val))) for node, head in heads.items()},
                               source_sub)
-    if blend:
+    if blend and "m2" in by_model and "m3" in by_model:
         by_model["m2_m3"] = blend_m2_m3(by_model["m2"], by_model["m3"])
 
     for model, predictions in by_model.items():
@@ -442,7 +509,7 @@ def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, 
             d_sub = match_mean(priors["sub"], lambda d: compose(mean_root, mean_sub, parent, flat, d_sup, d)[1])
             predictions["mean_match"] = compose(mean_root, mean_sub, parent, flat, d_sup, d_sub)
         by_model[model] = predictions
-    if blend:
+    if blend and "m2" in by_model and "m3" in by_model:
         by_model["m2_m3"] = blend_m2_m3(by_model["m2"], by_model["m3"])
     for model, predictions in by_model.items():
         for mode, (sup, sub) in predictions.items():
@@ -450,7 +517,10 @@ def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, 
     pd.DataFrame(diagnostics).to_csv(out / "test_novelty.csv", index=False)
 
 
-PAIRS = (("m2", "m1"), ("m3", "m2"), ("m3", "m3_shuffled"), ("m2_m3", "m3"))
+PAIRS = (("m2", "m1"), ("m3", "m2"), ("m3", "m3_shuffled"),
+         ("m4", "m3"), ("m4", "m4_shuffled"),
+         ("m5", "m3"), ("m5", "m4"), ("m5", "m5_shuffled"),
+         ("m6", "m3"), ("m6", "m6_shuffled"), ("m2_m3", "m3"))
 
 
 def paired_report(df, metric="est_sub_acc", calibration="rate_match", higher_is_better=True):
@@ -514,8 +584,29 @@ def main():
     y_sup, y_sub = (train[k].to_numpy() for k in ("superclass_index", "subclass_index"))
     text, scale = (t_sup, t_sub), meta["logit_scale"]
     priors = {"sup": args.sup_prior, "sub": args.sub_prior}
-    group_maps = {"m3": REPTILE_GROUPS,
-                  "m3_shuffled": shuffle_groups(parent, split["held_out_subclasses"], args.shuffle_seed)}
+    held = split["held_out_subclasses"]
+    group_maps = {
+        "m3": REPTILE_GROUPS,
+        "m3_shuffled": shuffle_groups(parent, held, args.shuffle_seed, REPTILE_GROUPS),
+        "m4": ALL_GROUPS,
+        "m4_shuffled": shuffle_groups(parent, held, args.shuffle_seed + 1, ALL_GROUPS),
+    }
+    visual = cluster_groups(X, y_sub, parent, held)
+    group_maps["m5"] = visual
+    group_maps["m5_shuffled"] = shuffle_groups(parent, held, args.shuffle_seed + 2, visual)
+    # M6 takes, per superclass, whichever criterion actually helped: WordNet for reptile, where
+    # snake-versus-lizard is a visual split as well as a taxonomic one and k-means misses it
+    # entirely; k-means for dog, where WordNet groups by breeding history and a Maltese and a
+    # silky terrier land in different groups while looking the same; nothing for bird, which
+    # gains from neither. Group ids are renumbered so the two sources cannot collide.
+    mixed, nxt = {}, N_SUB + 1
+    for src, sup in ((ALL_GROUPS, 2), (visual, 1)):
+        for leaves in src.values():
+            if parent[leaves[0]] == sup:
+                mixed[nxt] = leaves
+                nxt += 1
+    group_maps["m6"] = mixed
+    group_maps["m6_shuffled"] = shuffle_groups(parent, held, args.shuffle_seed + 3, mixed)
     args.out.mkdir(parents=True, exist_ok=True)
     with (args.out / "config.json").open("w") as f:
         json.dump(dict(priors=priors, models=args.models, blend=args.blend, mean_match=args.mean_match,
