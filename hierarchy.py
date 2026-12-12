@@ -23,7 +23,7 @@ MODELS = ("m1", "m2", "m3", "m3_shuffled")
 # Scored offline in this order. 'mean_match' is the one the test export ships, so it has to be
 # in the table too: picking a model under one operating point and submitting another is not a
 # comparison. See EXPERIMENTS.md section 11.
-CALIBRATIONS = ("empirical", "prior", "mean_match")
+CALIBRATIONS = ("empirical", "prior", "mean_match", "rate_match")
 # The proposal splits reptile into two internal groups and 14 direct leaves.
 # The other superclasses have only direct leaves. IDs follow subclass_mapping.csv.
 REPTILE_GROUPS = {
@@ -214,6 +214,11 @@ def loso_novel_metrics(folds, target_prior, mode):
             whole = scores.predict(np.arange(len(scores.target)), params)
             delta = match_mean(float(novel.mean()),
                                lambda d: complete(shift_known(whole[:, :-1], d)))
+        elif mode == "rate_match":
+            whole = scores.predict(np.arange(len(scores.target)), params)
+            k = whole.shape[1] - 1
+            delta = match_rate(float(novel.mean()), lambda d: (complete(
+                shift_known(whole[:, :-1], d)).argmax(1) == k).mean())
         else:
             delta = 0.0
         p = scores.predict(np.flatnonzero(novel), params)
@@ -262,7 +267,15 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
             sub_prob = subclass_probabilities(heads, score, params)
             fold_sub_prior = (targets[cal] == NOVEL_SUB).mean()
             for mode, (sup, sub) in predictions.items():
-                if mode == "mean_match":
+                if mode == "rate_match":
+                    # Same idea, but matching the DECODED novel share instead of the mean.
+                    # The main split holds no novel superclass, so only the subclass shift works.
+                    r = root_prob[score]
+                    delta_sup = 0.0
+                    tgt = float((targets[score] == NOVEL_SUB).mean())
+                    delta_sub = match_rate(tgt, lambda d: (decode(
+                        *compose(r, sub_prob, parent, flat, 0.0, d), parent)[1] == NOVEL_SUB).mean())
+                elif mode == "mean_match":
                     # Same search the export uses, but targeting the scored half's own novel
                     # share rather than the test prior -- see loso_novel_metrics. The main split
                     # holds no novel superclass at all, so the root is left unshifted here and
@@ -298,6 +311,25 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
             results.append(dict(model=model, calibration=mode, seed=seed, **metrics,
                                 cal_sup_novel=source_super, cal_sub_novel=source_sub))
     return results, (root_params, source_super, test_params)
+
+
+def match_rate(target, decoded_rate_at_shift, bound=40.0, iters=60):
+    """Shift the novel score so the DECODED novel rate equals target.
+
+    match_mean aligns the average novel probability, which is the calibration a cross-entropy
+    metric wants. This leaderboard scores accuracy only, and accuracy is decided by the hard
+    labels, so the quantity to align is the share of images decode() actually calls novel.
+    The two differ: aligning the mean to 0.28 left only 26.5% of images decoded as novel.
+
+    Searched on decode() rather than on a per-level argmax because decode() is what writes the
+    CSV. Raising the root shift raises both rates, since a novel superclass forces a novel
+    subclass; raising the subclass shift moves only the subclass rate. So the root is matched
+    first and the subclass second, and one pass is enough."""
+    lo, hi = -bound, bound
+    for _ in range(iters):
+        mid = (lo + hi) / 2
+        lo, hi = (lo, mid) if decoded_rate_at_shift(mid) > target else (mid, hi)
+    return (lo + hi) / 2
 
 
 def match_mean(prior, probabilities_at_shift):
@@ -349,6 +381,15 @@ def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, 
                 delta_sub = logit(sub_target_prior(flat, priors)) - logit(source_sub) if mode == "prior" else 0.0
                 preds.append(compose(sup, sub, parent, flat, delta_sup, delta_sub))
             predictions[mode] = tuple(np.mean(level, axis=0) for level in zip(*preds))
+        if "rate_match" in CALIBRATIONS:
+            mean_root = np.mean([c[0] for c in components], axis=0)
+            mean_sub = np.mean([c[1] for c in components], axis=0)
+            comp = lambda ds, db: compose(mean_root, mean_sub, parent, flat, ds, db)
+            d_sup = match_rate(priors["sup"],
+                               lambda d: (decode(*comp(d, 0.0), parent)[0] == NOVEL_SUPER).mean())
+            d_sub = match_rate(priors["sub"],
+                               lambda d: (decode(*comp(d_sup, d), parent)[1] == NOVEL_SUB).mean())
+            predictions["rate_match"] = comp(d_sup, d_sub)
         if mean_match:
             # Start with empirical local probabilities, match soft mass, and keep
             # P(novel subclass) >= P(novel superclass) on every image in a tree.
@@ -369,7 +410,7 @@ def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, 
 PAIRS = (("m2", "m1"), ("m3", "m2"), ("m3", "m3_shuffled"), ("m2_m3", "m3"))
 
 
-def paired_report(df, metric="est_sub_ce", calibration="prior"):
+def paired_report(df, metric="est_sub_acc", calibration="rate_match", higher_is_better=True):
     """A mean gap is not a result if its sign flips across seeds.
 
     The seeds share a training split, so the models are paired on every seed and the honest
@@ -379,7 +420,7 @@ def paired_report(df, metric="est_sub_ce", calibration="prior"):
     d = df[df.calibration == calibration].pivot_table(index="model", columns="seed", values=metric)
     seeds = list(d.columns)
     print(f"\nPaired per-seed differences in {metric} ({calibration} calibration, "
-          f"negative favours the first model):", flush=True)
+          f"{'positive' if higher_is_better else 'negative'} favours the first model):", flush=True)
     for a, b in PAIRS:
         if a not in d.index or b not in d.index:
             continue
@@ -442,11 +483,16 @@ def main():
     summary = grouped.mean(numeric_only=True)
     spread = grouped.std(numeric_only=True, ddof=0)
     summary.join(spread.add_suffix("_std")).to_csv(args.out / "val_summary.csv")
-    columns = ["est_sup_ce", "est_sub_ce", "sub_acc_closed", "sub_novel_auroc", "sub_hdist"]
+    # Accuracy first: the leaderboard scores six accuracies and no cross-entropy.
+    columns = ["est_sup_acc", "est_sub_acc", "sub_acc_seen", "sub_acc_novel",
+               "sub_acc_closed", "sub_novel_auroc", "est_sub_ce"]
     table = pd.DataFrame({c: summary[c].round(4).astype(str) + " ± " + spread[c].round(4).astype(str)
                           for c in columns}, index=summary.index)
     print(table.to_string(), flush=True)
-    paired_report(df)
+    # Compare at rate_match: every model is forced to the same decoded novel rate there, so the
+    # difference is between models rather than between operating points. Under 'prior' the models
+    # reject at different rates and M1 appears to win on accuracy purely because it rejects most.
+    paired_report(df, metric="est_sub_acc", calibration="rate_match", higher_is_better=True)
     if not args.validation_only:
         print("Refitting heads on all training images and exporting test predictions...", flush=True)
         predict_test(args.out, args.models, X, Xte, y_sup, y_sub, text, scale, names, parent, group_maps, fits,

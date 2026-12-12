@@ -275,6 +275,59 @@ Overall accuracy is 88.10% against 80.42% at the superclass level and 86.55% aga
 
 The leaderboard scores accuracy only: six figures, overall / seen / unseen at each level. There is no cross-entropy and no channel for probabilities (the site's JS bundle contains no occurrence of `entropy`, `logloss`, `probability` or `.npy`). Model selection in sections 10 and 11 was argued on estimated CE, which is not scored. Those comparisons need redoing on accuracy, at a matched predicted novel rate so that the comparison is between models rather than between operating points. Four graded submissions remain.
 
+## 10c. Setting the two knobs to the measured rates
+
+The leaderboard scores accuracy, and accuracy is decided by hard labels, so the quantity to
+align is the share of images `decode()` actually calls novel -- not the mean novel probability,
+which is what a cross-entropy metric would want. The two are not the same: aligning the mean to
+0.28 left only 26.77% of images decoded as novel. `match_rate` binary-searches the shift on
+`decode()` itself, and `rate_match` is now a fourth scored calibration.
+
+| | Novel superclass | Novel subclass |
+| --- | ---: | ---: |
+| **Measured truth** | **28.28%** | **78.74%** |
+| Attempt 1, `m3_mean_match` | 26.77% (under-rejects) | 82.07% (over-rejects) |
+| `m3_rate_match` | **28.28%** | **78.74%** |
+
+Both knobs were off, in opposite directions, which matches the two large errors in the attempt-1
+post-mortem: under-rejecting at the superclass level costs unseen accuracy (76.08%), and
+over-rejecting at the subclass level costs seen accuracy (59.07%).
+
+### M1's apparent accuracy win was an operating-point artifact
+
+Section 11 selected on estimated CE, which is not scored. Re-ranking on accuracy under `prior`
+appeared to put M1 first -- but under `prior` each model rejects at its own rate, and with 78.74%
+of the weight on novel images the model that rejects most is flattered. M1 rejects hardest
+(seen subclass accuracy 0.5570 against M3's 0.6782). Under `rate_match` every model is held at the
+same decoded rate, so the comparison is between models:
+
+| Estimated subclass accuracy | `prior` (rates differ) | `rate_match` (rates matched) |
+| --- | ---: | ---: |
+| Equal M2/M3 blend | 0.8670 | **0.8038 ± 0.0142** |
+| M3 | 0.8572 | **0.8008 ± 0.0126** |
+| M2 | 0.8600 | 0.7781 ± 0.0177 |
+| M1 | **0.8675** | 0.7706 ± 0.0073 |
+| M3 shuffled | 0.8449 | 0.7674 ± 0.0148 |
+
+M1 falls from first to fourth once the rates are matched. The matched ranking agrees with the CE
+ranking, and the paired per-seed differences carry the same verdicts as section 11:
+
+| Difference in estimated subclass accuracy | seed 0 | seed 1 | seed 2 | Mean | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| M2 − M1 | +0.0078 | **−0.0066** | +0.0211 | +0.0075 | sign flips. **Not a result.** |
+| M3 − M2 | +0.0201 | +0.0300 | +0.0181 | +0.0227 | consistent, above the spread |
+| M3 − M3 shuffled | +0.0277 | +0.0373 | +0.0351 | +0.0334 | consistent and largest |
+| Blend − M3 | +0.0027 | +0.0011 | +0.0052 | +0.0030 | consistent, far below the spread |
+
+So the conclusion survives the change of metric and of operating point: **depth alone does not
+reliably help, the semantics of the grouping do.**
+
+### Attempt 2
+
+`runs/hierarchy/test_pred_m3_rate_match.csv`. It is the same model as attempt 1 with only the
+calibration changed, so the difference between the two graded results isolates the effect of
+matching the decoded rate on real test data. Three attempts remain after it.
+
 ## 11. Controlled hierarchy comparison
 
 The four models use the same frozen features, text-initialized cosine heads, mild anchoring to the initial text prototypes, and fitted novel-logit rule. Every subclass validation image is scored using calibration fitted on the other half of the validation set. Halves are stratified by the original subclass and share the same underlying training split. For root novelty, held-superclass metrics fit calibration on the other LOSO folds and exclude overlapping validation image IDs. Root CE is shared by the matched models, although valid-pair decoding can change superclass accuracy. The class fraction of held-out subclasses is 12/87. Their image fraction on the shared validation split is 47.15%. The pooled LOSO calibration novelty share is 71.45%, reflecting how those folds are constructed.
