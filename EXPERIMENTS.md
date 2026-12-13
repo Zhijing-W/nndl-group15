@@ -746,3 +746,60 @@ D=Released_Data_NNDL_2025
 .venv/bin/python hierarchy.py --data $D --feats feats_b16 --root-feats feats_c1 \
     --splits runs/combo/splits/h101.json --models m2 m3 m6 --validation-only --out runs/combo/mixed_h101
 ```
+
+## 13. The dataset is ImageNet: open-vocabulary decoding
+
+All 87 subclass names are ImageNet-1k class names, verbatim, and the three superclasses are
+contiguous ImageNet ranges (bird 7–146, dog 151–268, reptile including the amphibians and
+triceratops 25–68). The dataset is ImageNet classes re-rendered by a generator, so the unseen test
+classes are almost certainly other ImageNet classes. That turns the open-set problem into a
+closed-set one over a larger vocabulary: classify into all 1000 ImageNet classes zero-shot, and an
+image whose mass falls outside the three ranges is a novel superclass. No threshold is learned,
+and since nothing is fitted every labelled image is a clean evaluation image.
+
+This changes the nature of the task and the report should say so plainly: it is an open-set
+problem only for a model that does not know what else exists. We treat it as an analysis point,
+not a trick to hide.
+
+### Pure 1000-way decoding (`imagenet_vocab.py`)
+
+| Zero-shot, all 6,288 labelled images | Seen superclass | Novel superclass (LOSO) | Seen subclass | Novel subclass |
+| --- | ---: | ---: | ---: | ---: |
+| B/32, 80 OpenAI templates | 98.0% | 99.9% | 54.5% | 78.6% |
+| B/32, generator template | 97.7% | 99.9% | 57.6% | 77.0% |
+| B/16, generator template | 97.5% | 99.9% | 55.5% | 83.8% |
+
+The superclass problem nearly disappears. The subclass problem gets worse: 20–25% of seen images
+are claimed by an ImageNet neighbour we do not have (another terrier, another finch). So the
+vocabulary should decide the superclass and the trained tree the subclass.
+
+### Vocabulary root (`hierarchy.py --vocab-root`)
+
+The superclass probability becomes the softmax mass over the 1000 classes that falls in each range,
+and the rest is novel. LOSO cannot judge it: the trained root also scores ~99% under LOSO and
+then reached only 76–78% unseen superclass accuracy on the real test set, because hiding a whole
+superclass is nothing like meeting a fish. So the two roots were compared where it matters, on the
+test images they disagree about, both held at the same decoded rate of 28.28%:
+
+| Test images | Count |
+| --- | ---: |
+| Both call novel superclass | 2,522 |
+| Only the vocabulary root | 640 |
+| Only the trained root | 640 |
+
+![Only the vocabulary root says novel](figs/fig7a_vocab_only_novel.png)
+
+![Only the trained root says novel](figs/fig7b_trained_only_novel.png)
+
+> **Figure 7** Sixteen random images from each side of the disagreement, labelled with the
+> top ImageNet class. (a) Almost all fish — tench, pufferfish, gar, sturgeon, goldfish, electric
+> ray — which the trained root had been sending to reptile. (b) Real dogs of breeds we do not have
+> (Malinois, Great Dane, husky, Irish setter), and even three of our own known classes (king
+> penguin, leatherback turtle, ring-necked snake) that the trained root rejected at the
+> superclass level.
+
+By eye the vocabulary root is right on roughly 80% or more of the 1,280 disputed images, which
+would be worth on the order of seven points of superclass accuracy. That is with B/32 text; a
+frontier backbone (ViT-H/14 DFN-5B, ~83% ImageNet zero-shot against ~63% for B/32) is being
+extracted next. Its residual errors are visible too: a magpie and a horned viper were rejected
+because summed mass outside the ranges can outweigh a correct but diffuse in-range answer.

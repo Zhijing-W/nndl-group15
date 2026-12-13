@@ -75,6 +75,39 @@ class RootFeatures:
     text: np.ndarray
     scale: float
     test: np.ndarray | None = None
+    vocab: np.ndarray | None = None  # (1000, d) ImageNet text bank; replaces the trained root
+
+
+def vocab_root_prob(F, bank, scale):
+    """Superclass probabilities from open-vocabulary decoding over all 1000 ImageNet classes.
+
+    Every subclass in this dataset is an ImageNet-1k class and each superclass is a contiguous
+    ImageNet range, so an image's superclass is the range its probability mass falls in, and a
+    fish or a cat puts its mass outside all three. Zero-shot: nothing here is fitted."""
+    from imagenet_vocab import SUPER_OF
+    z = scale * F @ bank.T
+    z -= z.max(1, keepdims=True)
+    q = np.exp(z)
+    q /= q.sum(1, keepdims=True)
+    out = np.zeros((len(F), N_SUPER + 1))
+    for k in range(N_SUPER + 1):
+        out[:, k] = q[:, SUPER_OF == k].sum(1)
+    return out
+
+
+def vocab_loso_metrics(F, y_sup, loso, bank, scale):
+    """LOSO for the vocabulary root: hide each superclass in turn; its images should land outside
+    the other two ranges. No refit is needed per fold because nothing is fitted."""
+    pred = vocab_root_prob(F, bank, scale).argmax(1)
+    novel_hits, seen_hits = [], []
+    for held, fold in sorted(loso.items()):
+        va = np.asarray(fold["val"])
+        nov = y_sup[va] == held
+        others = [k for k in range(N_SUPER) if k != held]
+        novel_hits.extend(~np.isin(pred[va][nov], others))
+        seen_hits.extend(pred[va][~nov] == y_sup[va][~nov])
+    return {"sup_acc_novel_loso": float(np.mean(novel_hits)),
+            "sup_acc_seen_loso": float(np.mean(seen_hits))}
 
 
 @dataclass
@@ -336,6 +369,11 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
     root_params, source_super = fit_root(loso)
     root_prob = root.predict(np.arange(len(val)), root_params)
     root_metrics = {mode: loso_novel_metrics(loso, priors["sup"], mode) for mode in CALIBRATIONS}
+    if features.vocab is not None:
+        root_prob = vocab_root_prob(features.train[val], features.vocab, features.scale)
+        vm = vocab_loso_metrics(features.train, y_sup, split["loso"], features.vocab, features.scale)
+        for mode in root_metrics:
+            root_metrics[mode].update(vm)
     targets = np.where(np.isin(y_sub[val], y_sub[train]), y_sub[val], NOVEL_SUB)
     source_sub = float((targets == NOVEL_SUB).mean())
     # Both halves contribute held-out calibration scores. Every image is scored
@@ -419,6 +457,8 @@ def rate_sweep(seed, split, model, X, y_sup, y_sub, text, scale, parent, group_m
     root = cosine_scores(features.train, y_sup, train, features.train[val], features.text, features.scale)
     root_params, _ = fit_root(root_scores(features.train, y_sup, split["loso"], features.text, features.scale))
     root_prob = root.predict(np.arange(len(val)), root_params)
+    if features.vocab is not None:
+        root_prob = vocab_root_prob(features.train[val], features.vocab, features.scale)
     truth = np.where(np.isin(y_sub[val], y_sub[train]), y_sub[val], NOVEL_SUB)
     folds = list(StratifiedKFold(n_splits=2, shuffle=True, random_state=seed).split(val, y_sub[val]))
     flat = model == "m1"
@@ -506,7 +546,10 @@ def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, 
         flat = model == "m1"
         heads = subclass_heads(model, X, y_sub, train, Xte, None, text[1], scale, parent,
                                group_maps.get(model, {}))
-        components = [(root.predict(ids, rp), subclass_probabilities(heads, ids, sp[model][0]),
+        vocab_root = (vocab_root_prob(features.test, features.vocab, features.scale)
+                      if features.vocab is not None else None)
+        components = [(root.predict(ids, rp) if vocab_root is None else vocab_root,
+                       subclass_probabilities(heads, ids, sp[model][0]),
                        source_super, sp[model][1]) for rp, source_super, sp in fits]
         predictions = {}
         for mode in ("empirical", "prior"):
@@ -576,6 +619,9 @@ def main():
     parser.add_argument("--data", required=True, help="Directory with the course CSVs")
     parser.add_argument("--feats", default="feats_c1")
     parser.add_argument("--root-feats", help="Optional separate CLIP cache for the superclass head")
+    parser.add_argument("--vocab-root", action="store_true",
+                        help="decide the superclass by open-vocabulary decoding over the 1000 ImageNet "
+                             "classes (needs imagenet_text.npy in the root cache; see imagenet_vocab.py)")
     parser.add_argument("--splits", default="splits.json")
     parser.add_argument("--out", type=Path, default=Path("runs/hierarchy"))
     parser.add_argument("--models", choices=MODELS, nargs="+", default=MODELS)
@@ -610,6 +656,8 @@ def main():
         raise ValueError("Test feature cache and test_names.txt disagree about image rows.")
     root_features = None
     root_meta = meta
+    if args.vocab_root and args.root_feats is None:
+        args.root_feats = args.feats
     if args.root_feats is not None:
         root_X, root_Xte, _, root_text, root_meta, root_names = load_feats(
             args.root_feats, load_test=not args.validation_only,
@@ -619,6 +667,8 @@ def main():
         if not args.validation_only and (root_names != names or len(root_Xte) != len(Xte)):
             raise ValueError("Superclass and subclass caches must have identical test rows and filenames.")
         root_features = RootFeatures(root_X, root_text, root_meta["logit_scale"], root_Xte)
+        if args.vocab_root:
+            root_features.vocab = np.load(Path(args.root_feats) / "imagenet_text.npy")
     if any(parent[leaf] != 2 for leaves in REPTILE_GROUPS.values() for leaf in leaves):
         raise ValueError("Released subclass IDs do not match the reptile grouping.")
     split = load_splits(args.splits)
