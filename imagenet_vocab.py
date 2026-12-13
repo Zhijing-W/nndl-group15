@@ -32,6 +32,11 @@ SUPER_OF = np.full(1000, ps.NOVEL_SUPER)
 for s, rs in RANGES.items():
     for a, b in rs:
         SUPER_OF[a:b + 1] = s
+# Every image is generated from "nature photograph of a {animal}", so an object class can only be a
+# misreading. Birds that ImageNet-1k lacks (cardinal, puffin) otherwise land on "whistle", "lighter"
+# or "cliff" and get rejected as a novel superclass. Decoding over the 398 animal classes (0-397)
+# sends them back to the nearest bird.
+N_ANIMAL = 398
 GEN_TMPL = ("nature photograph of a {}, centered composition, photorealistic, 8k, "
             "the animal is fully visible within frame and not cut off")
 

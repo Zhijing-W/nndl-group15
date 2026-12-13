@@ -837,3 +837,65 @@ The weight was picked on the shared split, so it was re-tested on the three alte
 An interim candidate combining the vocabulary root (B/32 text), the B/16 subclass tree and the
 blended subclass novelty is in `runs/candidate_b16vocab/test_pred_m3_rate_match.csv`, at decoded
 rates of 28% and 82%. The ViT-H/14 version follows.
+
+## 14. A frontier backbone: ViT-H/14 (DFN-5B)
+
+Extracted with `phase1_starter.py extract --arch ViT-H-14-quickgelu --pretrained dfn5b --device mps`
+(1024-d), and its 1000-class text bank with `imagenet_vocab.py --save-bank --feats feats_h14`.
+The checkpoint reports `logit_scale` 14.28, which is CLIP's initial 1/0.07 rather than a trained
+value; every step that sums softmax mass therefore runs at 100 (`--feats-scale/--root-scale 100`),
+the OpenAI models' value, which was also better offline (88.30% against 87.63%).
+
+### Zero-shot, before any training
+
+| 1000-way, all labelled images | Seen superclass | Novel superclass (LOSO) | Seen subclass | Novel subclass |
+| --- | ---: | ---: | ---: | ---: |
+| B/32 | 97.7% | 99.9% | 57.6% | 77.0% |
+| B/16 | 97.5% | 99.9% | 55.5% | 83.8% |
+| **H/14** | **99.9%** | **100%** | **76.8%** | **92.8%** |
+
+### Decode over animals only
+
+Without any calibration the H/14 argmax put 32.03% of test images outside the three ranges against
+a true 28.28%. The excess was 219 "whistle", 54 "lighter" and 24 "cliff" — cardinals and puffins,
+birds that ImageNet-1k lacks, landing on objects. Every image comes from "nature photograph of a
+{animal}", so decoding is restricted to the 398 animal classes (`N_ANIMAL`). The uncalibrated
+rate becomes **28.90%**. The root assigned to "novel superclass" is overwhelmingly fish: rock
+beauty, tiger shark, coho, tench, sturgeon, gar, lionfish, puffer, stingray, clownfish.
+
+### Subclass side, four held-out sets, matched rate
+
+| Estimated subclass accuracy | Mean of four sets | Paired |
+| --- | ---: | --- |
+| B/16 M3 + vocabulary blend | 79.15% | |
+| H/14 M3 + vocabulary blend | 87.32% | +8.17 over B/16, 12 / 12 |
+| **H/14 M2 + vocabulary blend** | **88.36%** | +1.04 over H/14 M3, 12 / 12 |
+
+| H/14 M2, vocabulary weight | 0 | 0.25 | **0.5** | 0.75 |
+| --- | ---: | ---: | ---: | ---: |
+| Mean of four sets | 78.18% | 86.90% | **88.36%** | 87.30% |
+
+0.5 is best on every one of the four sets, and the vocabulary is worth about ten points on H/14.
+
+**Grouping becomes harmful once the features are strong enough.** The grouping gain over M2,
+measured on all four sets at the matched rate, falls from +1.28 points on B/32 to +0.93 on the
+mixed B/32/B/16 backbone and to **−1.04** on H/14 (M2 ahead in 12 of 12). The semantic tree was
+compensating for features that could not separate a snake from a lizard; H/14 can, and the extra
+level then only adds routing and calibration error. Section 12b had suspected this from the shared
+split alone and the alternate sets refuted it for B/16; at H/14 it holds on all four.
+
+### Attempt 3 candidate
+
+`runs/attempt3_h14/test_pred_m2_rate_match.csv`: H/14 vocabulary root over animals, H/14 M2 tree
+with the vocabulary blend, decoded rates 28.27% / 80.00%. The superclass rate needs no forcing —
+the uncalibrated root already gives 28.40%. The subclass rate is set slightly above the prior,
+as section 10e predicts for p > 0.5 with an imperfect ranker.
+
+Against attempt 1 it changes 1,322 superclass labels. Sampled from each side:
+
+![H/14 candidate against attempt 1](figs/fig8_h14_vs_attempt1.png)
+
+> **Figure 8** Top: H/14 says novel, attempt 1 said reptile — twelve of twelve are fish. Middle:
+> H/14 says bird or dog, attempt 1 said novel — German shepherds, terriers, collies, penguins, a
+> grouse. Bottom: the only eight images where both call a known superclass but disagree on which —
+> pterosaurs, reptile to H/14 and bird to attempt 1.

@@ -15,3 +15,4 @@ runs/backbone/local/
 runs/**/*.npy
 
 .DS_Store
+feats_h14/

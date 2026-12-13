@@ -84,14 +84,14 @@ def vocab_root_prob(F, bank, scale):
     Every subclass in this dataset is an ImageNet-1k class and each superclass is a contiguous
     ImageNet range, so an image's superclass is the range its probability mass falls in, and a
     fish or a cat puts its mass outside all three. Zero-shot: nothing here is fitted."""
-    from imagenet_vocab import SUPER_OF
-    z = scale * F @ bank.T
+    from imagenet_vocab import SUPER_OF, N_ANIMAL
+    z = scale * F @ bank[:N_ANIMAL].T
     z -= z.max(1, keepdims=True)
     q = np.exp(z)
     q /= q.sum(1, keepdims=True)
     out = np.zeros((len(F), N_SUPER + 1))
     for k in range(N_SUPER + 1):
-        out[:, k] = q[:, SUPER_OF == k].sum(1)
+        out[:, k] = q[:, SUPER_OF[:N_ANIMAL] == k].sum(1)
     return out
 
 
@@ -278,16 +278,16 @@ def vocab_leaves(leaves, F, sv, known, parent):
     which they do better than zero-shot, so only the split between known and novel changes.
     Held-out subclasses count as neighbours during validation, which is what makes this testable
     offline: they are exactly the novel breeds inside known superclasses."""
-    from imagenet_vocab import SUPER_OF
-    z = sv.scale * F @ sv.bank.T
+    from imagenet_vocab import SUPER_OF, N_ANIMAL
+    z = sv.scale * F @ sv.bank[:N_ANIMAL].T
     z -= z.max(1, keepdims=True)
     q = np.exp(z)
     q /= q.sum(1, keepdims=True)
-    ours = np.zeros(1000, dtype=bool)
+    ours = np.zeros(N_ANIMAL, dtype=bool)
     ours[sv.sub2inet[np.asarray(known)]] = True
     out = leaves.copy()
     for sup in range(N_SUPER):
-        rng = SUPER_OF == sup
+        rng = SUPER_OF[:N_ANIMAL] == sup
         own, nb = q[:, rng & ours].sum(1), q[:, rng & ~ours].sum(1)
         v = nb / np.clip(own + nb, 1e-12, None)
         mask = parent == sup
@@ -670,6 +670,11 @@ def main():
     parser.add_argument("--data", required=True, help="Directory with the course CSVs")
     parser.add_argument("--feats", default="feats_c1")
     parser.add_argument("--root-feats", help="Optional separate CLIP cache for the superclass head")
+    # The DFN-5B ViT-H/14 checkpoint reports logit_scale 14.28, which is CLIP's initial 1/0.07 rather
+    # than a trained value; the OpenAI models report 100. Argmax does not care, but every step here
+    # that sums softmax mass over many classes does, so allow the temperature to be set explicitly.
+    parser.add_argument("--feats-scale", type=float, help="override logit_scale of --feats")
+    parser.add_argument("--root-scale", type=float, help="override logit_scale of --root-feats")
     parser.add_argument("--vocab-sub-weight", type=float, default=1.0,
                         help="with --vocab-sub: weight on the vocabulary's log-odds of novel (rest on the tree)")
     parser.add_argument("--vocab-sub", action="store_true",
@@ -706,6 +711,8 @@ def main():
     torch.set_num_threads(args.threads)
     train, _, parent = load_meta(args.data)
     X, Xte, t_sub, t_sup, meta, names = load_feats(args.feats, load_test=not args.validation_only)
+    if args.feats_scale is not None:
+        meta = {**meta, "logit_scale": args.feats_scale}
     if len(X) != len(train):
         raise ValueError("Training feature cache and train_data.csv disagree about image rows.")
     if not args.validation_only and (len(Xte) != len(names) or len(set(names)) != len(names)):
@@ -722,6 +729,8 @@ def main():
             raise ValueError("Superclass and subclass caches disagree about training rows.")
         if not args.validation_only and (root_names != names or len(root_Xte) != len(Xte)):
             raise ValueError("Superclass and subclass caches must have identical test rows and filenames.")
+        if args.root_scale is not None:
+            root_meta = {**root_meta, "logit_scale": args.root_scale}
         root_features = RootFeatures(root_X, root_text, root_meta["logit_scale"], root_Xte)
         if args.vocab_root:
             root_features.vocab = np.load(Path(args.root_feats) / "imagenet_text.npy")
