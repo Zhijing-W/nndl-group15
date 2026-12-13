@@ -11,6 +11,7 @@ import pandas as pd
 import torch
 import torch.nn.functional as F
 from scipy.special import logit, softmax
+from sklearn.metrics import roc_auc_score
 from sklearn.model_selection import StratifiedKFold
 
 from phase1_starter import (
@@ -66,6 +67,14 @@ def _numbered(by_super):
 REPTILE_GROUPS = _numbered({2: GROUPS_BY_SUPER[2]})
 ALL_GROUPS = _numbered(GROUPS_BY_SUPER)
 MAX_GROUPS = len(ALL_GROUPS)
+
+
+@dataclass
+class RootFeatures:
+    train: np.ndarray
+    text: np.ndarray
+    scale: float
+    test: np.ndarray | None = None
 
 
 @dataclass
@@ -267,10 +276,12 @@ def loso_novel_metrics(folds, target_prior, mode):
     'mean_match' mirrors the export: the shift is found by matching the MEAN novel probability
     over the whole fold, using only the fold's aggregate novel share -- the same single number
     the test-time procedure assumes it knows (there, 0.28). No per-image label is read."""
-    log_probability, hits = [], []
+    log_probability, novel_hits, seen_hits, rejects, aucs = [], [], [], [], []
     for held, (_, scores) in enumerate(folds):
         params, source_prior = fit_root(folds, exclude=held)
-        novel = scores.target == len(scores.children)
+        novel_id = len(scores.children)
+        novel = scores.target == novel_id
+        whole = scores.predict(np.arange(len(scores.target)), params)
         if mode == "prior":
             delta = logit(target_prior) - logit(source_prior)
         elif mode == "mean_match":
@@ -278,21 +289,31 @@ def loso_novel_metrics(folds, target_prior, mode):
             # knows the novel share of the batch it is scoring; offline that share is the fold's,
             # not the test set's. Targeting 0.28 on a fold that is ~71% novel would measure the
             # mismatch between the two batches, not the method.
-            whole = scores.predict(np.arange(len(scores.target)), params)
             delta = match_mean(float(novel.mean()),
                                lambda d: complete(shift_known(whole[:, :-1], d)))
         elif mode == "rate_match":
-            whole = scores.predict(np.arange(len(scores.target)), params)
-            k = whole.shape[1] - 1
             delta = match_rate(float(novel.mean()), lambda d: (complete(
-                shift_known(whole[:, :-1], d)).argmax(1) == k).mean())
+                shift_known(whole[:, :-1], d)).argmax(1) == novel_id).mean())
         else:
             delta = 0.0
-        p = scores.predict(np.flatnonzero(novel), params)
-        p = complete(shift_known(p[:, :-1], delta))
-        log_probability.extend(-np.log(p[:, -1].clip(1e-12)))
-        hits.extend(p.argmax(1) == len(scores.children))
-    return {"sup_acc_novel_loso": np.mean(hits), "sup_ce_novel_loso": np.mean(log_probability)}
+        p = complete(shift_known(whole[:, :-1], delta))
+        pred = p.argmax(1)
+        log_probability.extend(-np.log(p[novel, novel_id].clip(1e-12)))
+        novel_hits.extend(pred[novel] == novel_id)
+        seen_hits.extend(pred[~novel] == scores.target[~novel])
+        rejects.extend(pred == novel_id)
+        # Each LOSO fold has its own classifier and calibration.
+        aucs.append(roc_auc_score(novel, whole[:, novel_id]))
+    seen_acc, novel_acc = np.mean(seen_hits), np.mean(novel_hits)
+    return {
+        "sup_acc_novel_loso": novel_acc,
+        "sup_ce_novel_loso": np.mean(log_probability),
+        "sup_acc_seen_loso": seen_acc,
+        "sup_acc_all_loso": np.mean(seen_hits + novel_hits),
+        "sup_est_acc_loso": (1 - target_prior) * seen_acc + target_prior * novel_acc,
+        "sup_pred_novel_loso": np.mean(rejects),
+        "sup_novel_auroc_loso": np.mean(aucs),
+    }
 
 
 def sub_target_prior(flat, priors):
@@ -306,10 +327,12 @@ def blend_m2_m3(m2, m3):
     return {mode: (sup, 0.5 * (sub + m3[mode][1])) for mode, (sup, sub) in m2.items()}
 
 
-def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, group_maps, priors, blend):
+def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, group_maps, priors, blend,
+                  root_features=None):
     train, val = (split["main"][k] for k in ("train", "val"))
-    root = cosine_scores(X, y_sup, train, X[val], text[0], scale)
-    loso = root_scores(X, y_sup, split["loso"], text[0], scale)
+    features = root_features or RootFeatures(X, text[0], scale)
+    root = cosine_scores(features.train, y_sup, train, features.train[val], features.text, features.scale)
+    loso = root_scores(features.train, y_sup, split["loso"], features.text, features.scale)
     root_params, source_super = fit_root(loso)
     root_prob = root.predict(np.arange(len(val)), root_params)
     root_metrics = {mode: loso_novel_metrics(loso, priors["sup"], mode) for mode in CALIBRATIONS}
@@ -367,6 +390,8 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
     for model, predictions in by_model.items():
         for mode, (sup, sub) in predictions.items():
             metrics = report(sup, sub, y_sup[val], targets, parent, group=severity_groups)
+            _, predicted_sub = decode(sup, sub, parent)
+            metrics["sub_pred_novel"] = float((predicted_sub == NOVEL_SUB).mean())
             metrics.update(root_metrics[mode])
             metrics.update(estimate_lb(metrics, priors))
             for s, name in enumerate(SUPER_NAMES):
@@ -381,7 +406,7 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
 
 
 def rate_sweep(seed, split, model, X, y_sup, y_sub, text, scale, parent, group_maps, priors,
-               targets=np.round(np.arange(0.05, 0.96, 0.05), 2)):
+               targets=np.round(np.arange(0.05, 0.96, 0.05), 2), root_features=None):
     """Force the decoded novel-subclass rate to each target and record what it costs.
 
     One knob, swept end to end. The claim the project rests on is that setting the decoded rate
@@ -390,8 +415,9 @@ def rate_sweep(seed, split, model, X, y_sup, y_sub, text, scale, parent, group_m
     the prior matters. Calibration is still cross-fitted across the two halves, so no image is
     scored with a shift chosen on itself."""
     train, val = (split["main"][k] for k in ("train", "val"))
-    root = cosine_scores(X, y_sup, train, X[val], text[0], scale)
-    root_params, _ = fit_root(root_scores(X, y_sup, split["loso"], text[0], scale))
+    features = root_features or RootFeatures(X, text[0], scale)
+    root = cosine_scores(features.train, y_sup, train, features.train[val], features.text, features.scale)
+    root_params, _ = fit_root(root_scores(features.train, y_sup, split["loso"], features.text, features.scale))
     root_prob = root.predict(np.arange(len(val)), root_params)
     truth = np.where(np.isin(y_sub[val], y_sub[train]), y_sub[val], NOVEL_SUB)
     folds = list(StratifiedKFold(n_splits=2, shuffle=True, random_state=seed).split(val, y_sub[val]))
@@ -471,9 +497,10 @@ def export(out, tag, names, parent, psup, psub):
 
 
 def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, group_maps, fits,
-                 priors, mean_match, blend, targets=(None, None)):
+                 priors, mean_match, blend, targets=(None, None), root_features=None):
     train, ids = np.arange(len(X)), np.arange(len(Xte))
-    root = cosine_scores(X, y_sup, train, Xte, text[0], scale)
+    features = root_features or RootFeatures(X, text[0], scale, Xte)
+    root = cosine_scores(features.train, y_sup, train, features.test, features.text, features.scale)
     diagnostics, by_model = [], {}
     for model in models:
         flat = model == "m1"
@@ -548,6 +575,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", required=True, help="Directory with the course CSVs")
     parser.add_argument("--feats", default="feats_c1")
+    parser.add_argument("--root-feats", help="Optional separate CLIP cache for the superclass head")
     parser.add_argument("--splits", default="splits.json")
     parser.add_argument("--out", type=Path, default=Path("runs/hierarchy"))
     parser.add_argument("--models", choices=MODELS, nargs="+", default=MODELS)
@@ -575,9 +603,22 @@ def main():
         parser.error("Expected 0 < --sup-prior < --sub-prior < 1.")
     torch.set_num_threads(args.threads)
     train, _, parent = load_meta(args.data)
-    X, Xte, t_sub, t_sup, meta, names = load_feats(args.feats)
-    if len(X) != len(train) or len(Xte) != len(names) or len(set(names)) != len(names):
-        raise ValueError("Feature cache and metadata disagree about image rows.")
+    X, Xte, t_sub, t_sup, meta, names = load_feats(args.feats, load_test=not args.validation_only)
+    if len(X) != len(train):
+        raise ValueError("Training feature cache and train_data.csv disagree about image rows.")
+    if not args.validation_only and (len(Xte) != len(names) or len(set(names)) != len(names)):
+        raise ValueError("Test feature cache and test_names.txt disagree about image rows.")
+    root_features = None
+    root_meta = meta
+    if args.root_feats is not None:
+        root_X, root_Xte, _, root_text, root_meta, root_names = load_feats(
+            args.root_feats, load_test=not args.validation_only,
+        )
+        if len(root_X) != len(X):
+            raise ValueError("Superclass and subclass caches disagree about training rows.")
+        if not args.validation_only and (root_names != names or len(root_Xte) != len(Xte)):
+            raise ValueError("Superclass and subclass caches must have identical test rows and filenames.")
+        root_features = RootFeatures(root_X, root_text, root_meta["logit_scale"], root_Xte)
     if any(parent[leaf] != 2 for leaves in REPTILE_GROUPS.values() for leaf in leaves):
         raise ValueError("Released subclass IDs do not match the reptile grouping.")
     split = load_splits(args.splits)
@@ -610,14 +651,14 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     with (args.out / "config.json").open("w") as f:
         json.dump(dict(priors=priors, models=args.models, blend=args.blend, mean_match=args.mean_match,
-                       backbone=meta, shuffle_seed=args.shuffle_seed,
+                       backbone=meta, root_backbone=root_meta, shuffle_seed=args.shuffle_seed,
                        groups={m: {int(g): [int(leaf) for leaf in leaves] for g, leaves in groups.items()}
                                for m, groups in group_maps.items()}), f, indent=2)
     rows, fits = [], []
     for seed, parts in sorted(split["seeds"].items()):
         print(f"Training and calibrating seed {seed}...", flush=True)
         metrics, fit = validate_seed(seed, parts, args.models, X, y_sup, y_sub, text, scale,
-                                     parent, group_maps, priors, args.blend)
+                                     parent, group_maps, priors, args.blend, root_features=root_features)
         rows.extend(metrics)
         fits.append(fit)
     df = pd.DataFrame(rows)
@@ -641,7 +682,7 @@ def main():
         for m in (args.rate_sweep or ["m3"]):
             for seed, parts in sorted(split["seeds"].items()):
                 rows, share = rate_sweep(seed, parts, m, X, y_sup, y_sub, text, scale, parent,
-                                         group_maps, priors)
+                                         group_maps, priors, root_features=root_features)
                 sweep.extend(rows)
                 shares.append(share)
         sw = pd.DataFrame(sweep)
@@ -659,7 +700,8 @@ def main():
     if not args.validation_only:
         print("Refitting heads on all training images and exporting test predictions...", flush=True)
         predict_test(args.out, args.models, X, Xte, y_sup, y_sub, text, scale, names, parent, group_maps, fits,
-                     priors, args.mean_match, args.blend, (args.target_sup, args.target_sub))
+                     priors, args.mean_match, args.blend, (args.target_sup, args.target_sub),
+                     root_features=root_features)
     print(f"Wrote {args.out}", flush=True)
 
 
