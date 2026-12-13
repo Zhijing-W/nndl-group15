@@ -260,6 +260,48 @@ def subclass_probabilities(heads, ids, params):
     return leaves
 
 
+@dataclass
+class SubVocab:
+    bank: np.ndarray       # (1000, d) ImageNet text bank in the SUBCLASS feature space
+    sub2inet: np.ndarray   # (87,) ImageNet index of each subclass
+    scale: float
+    weight: float = 1.0    # 1 = vocabulary alone; 0.5 = average the two log-odds
+
+
+def vocab_leaves(leaves, F, sv, known, parent):
+    """Replace each superclass node's novel mass with the vocabulary's.
+
+    Inside superclass s the 1000-way softmax splits s's ImageNet range into the subclasses we know
+    and the neighbours we do not have; the neighbours' share is P(novel subclass | s). A German
+    shepherd puts its mass on "German shepherd", an ImageNet dog we lack, instead of having to
+    fall below a threshold against our 29 dogs. The trained heads still name the known subclass,
+    which they do better than zero-shot, so only the split between known and novel changes.
+    Held-out subclasses count as neighbours during validation, which is what makes this testable
+    offline: they are exactly the novel breeds inside known superclasses."""
+    from imagenet_vocab import SUPER_OF
+    z = sv.scale * F @ sv.bank.T
+    z -= z.max(1, keepdims=True)
+    q = np.exp(z)
+    q /= q.sum(1, keepdims=True)
+    ours = np.zeros(1000, dtype=bool)
+    ours[sv.sub2inet[np.asarray(known)]] = True
+    out = leaves.copy()
+    for sup in range(N_SUPER):
+        rng = SUPER_OF == sup
+        own, nb = q[:, rng & ours].sum(1), q[:, rng & ~ours].sum(1)
+        v = nb / np.clip(own + nb, 1e-12, None)
+        mask = parent == sup
+        k = out[:, mask]
+        if sv.weight < 1:
+            # The tree and the vocabulary make different mistakes, so blend their log-odds of novel.
+            t = np.clip(1 - k.sum(1), 1e-6, 1 - 1e-6)
+            vv = np.clip(v, 1e-6, 1 - 1e-6)
+            lo = sv.weight * np.log(vv / (1 - vv)) + (1 - sv.weight) * np.log(t / (1 - t))
+            v = 1 / (1 + np.exp(-lo))
+        out[:, mask] = (1 - v)[:, None] * k / np.clip(k.sum(1, keepdims=True), 1e-12, None)
+    return out
+
+
 def shift_known(known, delta):
     """Multiply the odds of the implicit novel column by exp(delta)."""
     mass = known.sum(1, keepdims=True).clip(0, 1)
@@ -361,7 +403,7 @@ def blend_m2_m3(m2, m3):
 
 
 def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, group_maps, priors, blend,
-                  root_features=None):
+                  root_features=None, sub_vocab=None):
     train, val = (split["main"][k] for k in ("train", "val"))
     features = root_features or RootFeatures(X, text[0], scale)
     root = cosine_scores(features.train, y_sup, train, features.train[val], features.text, features.scale)
@@ -393,6 +435,8 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
         for cal, score in folds:
             params = {node: head.fit(cal) for node, head in heads.items()}
             sub_prob = subclass_probabilities(heads, score, params)
+            if sub_vocab is not None and not flat:
+                sub_prob = vocab_leaves(sub_prob, X[val][score], sub_vocab, np.unique(y_sub[train]), parent)
             fold_sub_prior = (targets[cal] == NOVEL_SUB).mean()
             for mode, (sup, sub) in predictions.items():
                 if mode == "rate_match":
@@ -444,7 +488,7 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
 
 
 def rate_sweep(seed, split, model, X, y_sup, y_sub, text, scale, parent, group_maps, priors,
-               targets=np.round(np.arange(0.05, 0.96, 0.05), 2), root_features=None):
+               targets=np.round(np.arange(0.05, 0.96, 0.05), 2), root_features=None, sub_vocab=None):
     """Force the decoded novel-subclass rate to each target and record what it costs.
 
     One knob, swept end to end. The claim the project rests on is that setting the decoded rate
@@ -472,6 +516,8 @@ def rate_sweep(seed, split, model, X, y_sup, y_sub, text, scale, parent, group_m
         for cal, score in folds:
             params = {node: head.fit(cal) for node, head in heads.items()}
             sub_prob = subclass_probabilities(heads, score, params)
+            if sub_vocab is not None and not flat:
+                sub_prob = vocab_leaves(sub_prob, X[val][score], sub_vocab, np.unique(y_sub[train]), parent)
             r = root_prob[score]
             d = match_rate(t, lambda x: (decode(*compose(r, sub_prob, parent, flat, 0.0, x),
                                                 parent)[1] == NOVEL_SUB).mean())
@@ -537,7 +583,7 @@ def export(out, tag, names, parent, psup, psub):
 
 
 def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, group_maps, fits,
-                 priors, mean_match, blend, targets=(None, None), root_features=None):
+                 priors, mean_match, blend, targets=(None, None), root_features=None, sub_vocab=None):
     train, ids = np.arange(len(X)), np.arange(len(Xte))
     features = root_features or RootFeatures(X, text[0], scale, Xte)
     root = cosine_scores(features.train, y_sup, train, features.test, features.text, features.scale)
@@ -548,8 +594,13 @@ def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, 
                                group_maps.get(model, {}))
         vocab_root = (vocab_root_prob(features.test, features.vocab, features.scale)
                       if features.vocab is not None else None)
+        def leaves_of(sp_params):
+            lv = subclass_probabilities(heads, ids, sp_params)
+            if sub_vocab is not None and not flat:
+                lv = vocab_leaves(lv, Xte, sub_vocab, np.arange(N_SUB), parent)
+            return lv
         components = [(root.predict(ids, rp) if vocab_root is None else vocab_root,
-                       subclass_probabilities(heads, ids, sp[model][0]),
+                       leaves_of(sp[model][0]),
                        source_super, sp[model][1]) for rp, source_super, sp in fits]
         predictions = {}
         for mode in ("empirical", "prior"):
@@ -619,6 +670,11 @@ def main():
     parser.add_argument("--data", required=True, help="Directory with the course CSVs")
     parser.add_argument("--feats", default="feats_c1")
     parser.add_argument("--root-feats", help="Optional separate CLIP cache for the superclass head")
+    parser.add_argument("--vocab-sub-weight", type=float, default=1.0,
+                        help="with --vocab-sub: weight on the vocabulary's log-odds of novel (rest on the tree)")
+    parser.add_argument("--vocab-sub", action="store_true",
+                        help="take each superclass node's novel-subclass mass from open-vocabulary decoding "
+                             "(needs imagenet_text.npy and imagenet_sub_index.npy in --feats)")
     parser.add_argument("--vocab-root", action="store_true",
                         help="decide the superclass by open-vocabulary decoding over the 1000 ImageNet "
                              "classes (needs imagenet_text.npy in the root cache; see imagenet_vocab.py)")
@@ -672,6 +728,11 @@ def main():
     if any(parent[leaf] != 2 for leaves in REPTILE_GROUPS.values() for leaf in leaves):
         raise ValueError("Released subclass IDs do not match the reptile grouping.")
     split = load_splits(args.splits)
+    sub_vocab = None
+    if args.vocab_sub:
+        sub_vocab = SubVocab(np.load(Path(args.feats) / "imagenet_text.npy"),
+                             np.load(Path(args.feats) / "imagenet_sub_index.npy"), meta["logit_scale"],
+                             args.vocab_sub_weight)
     y_sup, y_sub = (train[k].to_numpy() for k in ("superclass_index", "subclass_index"))
     text, scale = (t_sup, t_sub), meta["logit_scale"]
     priors = {"sup": args.sup_prior, "sub": args.sub_prior}
@@ -708,7 +769,8 @@ def main():
     for seed, parts in sorted(split["seeds"].items()):
         print(f"Training and calibrating seed {seed}...", flush=True)
         metrics, fit = validate_seed(seed, parts, args.models, X, y_sup, y_sub, text, scale,
-                                     parent, group_maps, priors, args.blend, root_features=root_features)
+                                     parent, group_maps, priors, args.blend, root_features=root_features,
+                                     sub_vocab=sub_vocab)
         rows.extend(metrics)
         fits.append(fit)
     df = pd.DataFrame(rows)
@@ -732,7 +794,8 @@ def main():
         for m in (args.rate_sweep or ["m3"]):
             for seed, parts in sorted(split["seeds"].items()):
                 rows, share = rate_sweep(seed, parts, m, X, y_sup, y_sub, text, scale, parent,
-                                         group_maps, priors, root_features=root_features)
+                                         group_maps, priors, root_features=root_features,
+                                         sub_vocab=sub_vocab)
                 sweep.extend(rows)
                 shares.append(share)
         sw = pd.DataFrame(sweep)
@@ -751,7 +814,7 @@ def main():
         print("Refitting heads on all training images and exporting test predictions...", flush=True)
         predict_test(args.out, args.models, X, Xte, y_sup, y_sub, text, scale, names, parent, group_maps, fits,
                      priors, args.mean_match, args.blend, (args.target_sup, args.target_sub),
-                     root_features=root_features)
+                     root_features=root_features, sub_vocab=sub_vocab)
     print(f"Wrote {args.out}", flush=True)
 
 

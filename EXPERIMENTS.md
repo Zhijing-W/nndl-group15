@@ -803,3 +803,37 @@ would be worth on the order of seven points of superclass accuracy. That is with
 frontier backbone (ViT-H/14 DFN-5B, ~83% ImageNet zero-shot against ~63% for B/32) is being
 extracted next. Its residual errors are visible too: a magpie and a horned viper were rejected
 because summed mass outside the ranges can outweigh a correct but diffuse in-range answer.
+
+### Vocabulary novelty inside a superclass (`--vocab-sub`)
+
+Inside superclass s the 1000-way softmax splits s's ImageNet range into our subclasses and the
+neighbours we lack; the neighbours' share is a novel-subclass probability. Unlike the superclass
+case this is testable offline, because the held-out subclasses are exactly novel breeds inside
+known superclasses and count as neighbours during validation.
+
+On its own it ranks worse than the tree (B/16 subclass features, M3, matched rate): AUROC 0.871
+against 0.904. At ~68% ImageNet zero-shot, B/16 text cannot tell two terriers apart at 64×64.
+But the two scores fail differently, so their log-odds were averaged
+(`--vocab-sub-weight 0.5`):
+
+| M3, B/16 subclass features, matched rate | Estimated subclass accuracy | AUROC | Seen | Novel |
+| --- | ---: | ---: | ---: | ---: |
+| Tree only | 81.52% | 0.904 | 80.9% | 81.7% |
+| **Tree + vocabulary, equal log-odds** | **85.32%** | **0.937** | **83.7%** | **85.8%** |
+| Vocabulary only | 79.22% | 0.871 | 77.7% | 79.6% |
+
+Seen and novel accuracy both rise, so this is a better ranking, not a different operating point.
+The weight was picked on the shared split, so it was re-tested on the three alternate held-out sets:
+
+| Held-out set | Tree | Tree + vocabulary | Gain |
+| --- | ---: | ---: | ---: |
+| Shared | 81.52% | 85.32% | +3.80 |
+| 101 | 73.30% | 78.26% | +4.96 |
+| 102 | 71.39% | 75.36% | +3.97 |
+| 103 | 73.89% | 77.67% | +3.78 |
+
+**+4.13 points on average, 12 of 12 paired runs, the worst +2.22.** Unlike M6, it transfers.
+
+An interim candidate combining the vocabulary root (B/32 text), the B/16 subclass tree and the
+blended subclass novelty is in `runs/candidate_b16vocab/test_pred_m3_rate_match.csv`, at decoded
+rates of 28% and 82%. The ViT-H/14 version follows.
