@@ -551,6 +551,10 @@ Selecting the criterion per superclass on validation is a choice made on the sam
 are compared on, so M6's margin over M3 is optimistic. The per-superclass table above is the
 honest evidence; M6 is the model that table implies.
 
+> **Superseded by section 12b.** On the three alternate held-out sets M6 falls below M3
+> (72.47% against 73.09% averaged over all four sets, B/32). The per-superclass choice was fitted
+> to the shared split's held-out classes and does not transfer. M3 remains the tree to use.
+
 ## 11. Controlled hierarchy comparison
 
 The four models use the same frozen features, text-initialized cosine heads, mild anchoring to the initial text prototypes, and fitted novel-logit rule. Every subclass validation image is scored using calibration fitted on the other half of the validation set. Halves are stratified by the original subclass and share the same underlying training split. For root novelty, held-superclass metrics fit calibration on the other LOSO folds and exclude overlapping validation image IDs. Root CE is shared by the matched models, although valid-pair decoding can change superclass accuracy. The class fraction of held-out subclasses is 12/87. Their image fraction on the shared validation split is 47.15%. The pooled LOSO calibration novelty share is 71.45%, reflecting how those folds are constructed.
@@ -685,3 +689,60 @@ To prepare the test candidate with the same hard novelty-rate targets measured d
 ```
 
 The [validated CSV](runs/backbone/test_pred_m3_b32root_b16sub.csv) has 11,180 rows and 2,960 novel superclass and 9,195 novel subclass labels. The archive has 2,959 and 9,195. The mixed candidate has identical superclass labels to the pure B/32 control exported with the same targets. Compared with the archived first submission, it changes one superclass label and 1,199 subclass labels. Any test improvement still needs a graded submission.
+
+## 12b. Tree by backbone, on all four held-out sets
+
+Shun's comparison held the tree at M3. Crossing it with M2 and M6 tests whether the tree and the
+backbone gains add up, and whether grouping still pays once the subclass features are better. The
+mixed backbone is Shun's: B/32 for the superclass head, B/16 for every subclass decision. All rows
+are at the matched decoded rate (`rate_match`), three seeds per held-out set.
+
+### The shared split alone told two wrong stories
+
+On the shared split the ranking under the mixed backbone was M2 81.98%, M3 81.52%, M6 80.42%:
+ungrouped M2 best, as if better features made the grouping redundant. B/16 does lift M2's reptile
+novelty AUROC from 0.7677 to 0.8421 on its own, more than WordNet grouping added on B/32, and on
+B/16 the reptile grouping then costs 0.031. That looked like a headline. It does not survive the
+other three held-out sets:
+
+| Estimated subclass accuracy (%) | B/32 M2 | B/32 M3 | B/32 M6 | Mixed M2 | Mixed M3 | Mixed M6 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Shared | 77.81 | 80.08 | 80.74 | **81.98** | 81.52 | 80.42 |
+| 101 | 68.24 | 69.63 | 69.87 | 72.01 | **73.30** | 70.79 |
+| 102 | 70.10 | 71.22 | 70.66 | 70.99 | 71.39 | **71.72** |
+| 103 | 71.09 | 71.43 | 68.63 | 71.40 | **73.89** | 72.42 |
+| **Mean** | 71.81 | **73.09** | 72.47 | 74.09 | **75.02** | 73.84 |
+
+| Paired, 4 sets x 3 seeds = 12 | Mean | Wins |
+| --- | ---: | ---: |
+| Mixed: M3 − M2 | +0.93 pp | 10 / 12 |
+| Mixed: M3 − M6 | +1.19 pp | 10 / 12 |
+| B/32: M3 − M2 | +1.28 pp | 10 / 12 |
+| Mixed M3 − B/32 M3 (backbone only) | +1.93 pp | 10 / 12 |
+
+**M3 is the best tree on both backbones, and the backbone gain stacks on it.** The grouping gain
+shrinks with the better features, +1.28 points on B/32 and +0.93 on the mixed backbone, but it
+does not reverse. M6 was fitted to the shared split: its per-superclass choice of criterion was
+made on that split's held-out classes, and on the other three it loses to M3 on both backbones.
+
+Two methodological lessons, both cheap to state in the report: a single held-out set is not
+enough to rank trees whose differences are around a point, and any choice made by looking at
+per-superclass results on that set has to be re-tested on held-out sets it was not chosen on.
+
+### Submission plan, revised
+
+M6 drops out. Shun's mixed M3 candidate is the strongest model we have.
+
+| Attempt | File | What changes against the reference |
+| --- | --- | --- |
+| 3 | `runs/attempt3/test_pred_m3_rate_match.csv` | rate only (M3, B/32, 25.27% / 85.39%), against attempts 1 and 2 |
+| 4 | `runs/backbone/test_pred_m3_b32root_b16sub.csv` | backbone only (mixed M3 at attempt 1's rates), against attempt 1 |
+| 5 | mixed M3 at the best rate read off attempts 1–3 | final |
+
+Reproduce with `runs/combo/splits/h10{1,2,3}.json` (regenerated from the IDs in section 11) and
+
+```bash
+D=Released_Data_NNDL_2025
+.venv/bin/python hierarchy.py --data $D --feats feats_b16 --root-feats feats_c1 \
+    --splits runs/combo/splits/h101.json --models m2 m3 m6 --validation-only --out runs/combo/mixed_h101
+```

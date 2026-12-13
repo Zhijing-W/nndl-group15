@@ -209,6 +209,8 @@ Kept deliberately, because the report is graded in part on honesty about weaknes
 | The novel share can be estimated from test features (~0.49) | Wrong, biased up because held-out subclasses are poor stand-ins for the reference distribution. The measured value is 0.2828. |
 | First severity implementation | Degenerate: joint decoding pins the subclass inside the predicted superclass, so severity was a constant 1.0 with 2–5% coverage. Rewritten as closed-set forced choice. |
 | First offline scoring of `mean_match` | Targeted the test prior on a validation fold with a different novel share, which collapsed estimated superclass accuracy to 0.65. It must target the batch's own share. |
+| M6 (WordNet for reptile, k-means for dog) is the best tree | Only on the shared split. Its per-superclass choice was made on that split's held-out classes; on the other three sets M6 loses to M3 on both backbones (section 12b). |
+| With B/16 features grouping becomes harmful | Only on the shared split. Over four held-out sets M3 still beats ungrouped M2 under the mixed backbone, 10 of 12 paired runs; the grouping gain shrinks from +1.28 to +0.93 points but does not reverse. |
 | The regenerated attempt-1 file is identical | It was not: `TEST_PRIOR` had been updated in between, so the rebuild predicted 26.8% novel superclasses against the submitted 26.5%. The exact file is frozen under `runs/submitted/`. |
 
 ---
