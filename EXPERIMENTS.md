@@ -684,4 +684,4 @@ To prepare the test candidate with the same hard novelty-rate targets measured d
   --no-mean-match --out runs/backbone/local/mixed_test
 ```
 
-The validated file has 11,180 rows and 2,960 novel superclass and 9,195 novel subclass labels. The archive has 2,959 and 9,195. The mixed candidate has identical superclass labels to the pure B/32 control exported with the same targets. Compared with the archived first submission, it changes one superclass label and 1,199 subclass labels. Any test improvement still needs a graded submission.
+The [validated CSV](runs/backbone/test_pred_m3_b32root_b16sub.csv) has 11,180 rows and 2,960 novel superclass and 9,195 novel subclass labels. The archive has 2,959 and 9,195. The mixed candidate has identical superclass labels to the pure B/32 control exported with the same targets. Compared with the archived first submission, it changes one superclass label and 1,199 subclass labels. Any test improvement still needs a graded submission.
