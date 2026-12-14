@@ -1,27 +1,21 @@
-# Leaderboard attempt 1 (2026-12-11)
+# Graded leaderboard submissions
 
-Team `Group 15`, model `M3-WordNet-meanmatch`. Graded result:
+Frozen copies of exactly what was uploaded, team `Group 15`. Regenerating with the current code
+can differ (priors and options changed between attempts), so cite these files.
 
-| | Overall | Seen | Unseen |
-| --- | ---: | ---: | ---: |
-| Superclass | 88.10% | 92.84% | 76.08% |
-| Subclass | 86.55% | 59.07% | 93.97% |
+| File | Model name on the leaderboard | Super overall / seen / unseen | Sub overall / seen / unseen | Decoded novel rates |
+| --- | --- | --- | --- | --- |
+| `attempt1.csv` | M3-WordNet-meanmatch | 88.10 / 92.84 / 76.08 | 86.55 / 59.07 / 93.97 | 26.5% / 82.2% |
+| `attempt2.csv` | M3-WordNet-ratematch | 87.60 / 91.25 / 78.35 | 85.57 / 64.70 / 91.21 | 28.28% / 78.74% |
+| `attempt3.csv` | M2-H14-vocab-ratematch | 99.60 / 99.60 / 99.59 | 88.86 / 70.34 / 93.85 | 28.27% / 80.00% |
+| `attempt4.csv` | M2-H14-vocab-cnxknn-crowd | 99.60 / 99.60 / 99.59 | 91.25 / 75.98 / 95.38 | 28.27% / 80.01% |
 
-The file sent was `test_pred_m3_mean_match.csv` in this directory.
-
-**Rebuild it with the priors that were in force at the time**, 0.28 / 0.79, not the
-0.2828 / 0.7874 that this very submission went on to measure:
+`test_pred_m3_mean_match.csv` is the original copy of attempt 1. It was built with the priors in
+force at the time, 0.28 / 0.79:
 
 ```bash
 .venv/bin/python hierarchy.py --data Released_Data_NNDL_2025 --feats feats_c1 \
-    --splits splits.json --out runs/submitted --models m1 m2 m3 \
-    --sup-prior 0.28 --sub-prior 0.79
+    --splits splits.json --out runs/submitted --models m1 m2 m3 --sup-prior 0.28 --sub-prior 0.79
 ```
 
-`mean_match` aligns the mean novel probability with `TEST_PRIOR` at export time, so running
-the current defaults gives a slightly different file (26.8% rather than 26.5% predicted novel
-superclasses). `runs/hierarchy/` now holds that newer version. This directory is frozen so the
-graded numbers above stay attached to the exact predictions that earned them.
-
-Four graded attempts remain. Submissions close December 18; the report is due December 14, so
-anything that appears in the report has to be submitted by the 14th.
+Attempts 2–4 are reproduced by the commands in the top-level README. Attempt 5 was not used.

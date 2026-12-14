@@ -2,7 +2,70 @@
 
 Group 15 · COMS 4776 · *Where to Say "Novel" in a Label Hierarchy*
 
-Sections 1–10 record Zhijing's phase-1 results, including the MSP control and mistake severity. The follow-up compares matched cosine heads across the four architectures.
+## Read this first
+
+This file is chronological: each section was written when its experiment ran, and later sections
+sometimes overturn earlier ones. This page is the map. [WORKLOG.md](WORKLOG.md) has the reasoning
+behind every change and who did what; [README.md](README.md) has the commands.
+
+### Final results (leaderboard, accuracy %)
+
+| | Super overall | Super seen | Super unseen | Sub overall | Sub seen | Sub unseen |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Course CLIP baseline | 80.42 | 99.14 | 32.91 | 13.10 | 60.75 | 0.24 |
+| Attempt 1 — B/32, M3 tree, fitted novel logits | 88.10 | 92.84 | 76.08 | 86.55 | 59.07 | 93.97 |
+| Attempt 2 — same model, rate set to the prior | 87.60 | 91.25 | 78.35 | 85.57 | 64.70 | 91.21 |
+| Attempt 3 — ViT-H/14, vocabulary root, M2 + vocabulary blend | 99.60 | 99.60 | 99.59 | 88.86 | 70.34 | 93.85 |
+| **Attempt 4 — + image evidence (kNN, crowd) on ConvNeXt-22k features, prompt-matched bank** | **99.60** | **99.60** | **99.59** | **91.25** | **75.98** | **95.38** |
+
+Attempt 4 is final; the fifth attempt was left unused because the rate is already at its optimum
+(section 18). Test novel shares, measured from the leaderboard: 28.28% (superclass), 78.74% (subclass).
+
+### Final pipeline (attempt 4)
+
+Everything is frozen; nothing is fine-tuned.
+
+1. **Superclass** — open-vocabulary decoding with ViT-H/14 (DFN-5B) over the 398 ImageNet animal
+   classes: the mass falling in the bird, dog or reptile+amphibian range gives that superclass, the
+   rest is "novel" (sections 13–14).
+2. **Subclass naming** — M2 tree of text-initialized cosine heads on H/14 features (section 11,
+   equation 3 of the proposal).
+3. **Subclass novelty** — the log-odds of (a) the tree's fitted novel logit and (b) the vocabulary's
+   share of mass on ImageNet classes we lack, averaged (section 13), with (c) closeness to the
+   nearest training images and (d) the image's crowd among unlabeled test images, both on
+   ConvNeXt-Large ImageNet-22k features (sections 15, 17).
+4. **Decision** — valid-pair decoding at decoded novel rates of 28.27% and 80.01% (sections 10c, 18).
+
+### Findings for the report, with where to find them
+
+*General* = would carry over to another open-set hierarchy; *benchmark* = relies on how this dataset
+was built. Keep the two apart in the report.
+
+| # | Finding | Sections, figures | Tag |
+| --- | --- | --- | --- |
+| 1 | A novelty threshold fitted with K known classes is too low with more: a novel image's best known score rises with K, a seen image's does not | 3–4, Fig. 1–3 | General |
+| 2 | The novelty rule's form barely moves the ranking (MSP and the fitted logit rank identically at K=2; the fitted logit *is* the energy score); calibration is what differs | 5 | General |
+| 3 | One graded submission inverts `overall = (1−p)·seen + p·unseen` to the true novel shares | 10b | Benchmark |
+| 4 | Accuracy is maximised where the marginal image is 50/50 novel, not at the prior; an imperfect ranker moves the optimum toward the majority class — confirmed in both directions by attempts 1–2 | 10e, Fig. 6, 18 | General |
+| 5 | Semantic grouping helps exactly where it is applied (reptile +0.112 AUROC, bird/dog ±0.0004 as controls), and only if it agrees with the feature space (WordNet for reptile, visual clusters for dog) | 10d, 10g, Fig. 5 | General |
+| 6 | One held-out split is not enough to rank trees; choices made on it must be re-tested on others (M6 and an early B/16 claim failed this) | 12b | General |
+| 7 | The 87 classes are ImageNet-1k classes; open-vocabulary decoding turns the open-set superclass problem into a closed-set one (88.1% → 99.6%), rejecting fish the trained root called reptile | 13–14, Fig. 7–8 | Partly benchmark |
+| 8 | A frontier backbone matters most (+8.2 points offline), and once features are strong the grouping that helped weak features hurts (+1.28 → +0.93 → −1.04) | 14 | General |
+| 9 | Two novelty scores that fail differently (tree, vocabulary) beat either alone (+4.1 to +10 points) | 13, 14 | General |
+| 10 | Near-twin species are separated by image-to-image evidence, not by names or a 22k classifier head (kNN, crowd, ConvNeXt features help; WordNet names −3.1, 22k head −0.8 to −2.0) | 15–17, Fig. 9, 10, 12 | Mixed |
+| 11 | Restoring the 64×64 JPEG inputs (de-compression, super-resolution) hurts, monotonically | 16, Fig. 11 | General |
+
+### Superseded material
+
+Kept for the record, but do not cite as current: the submission plans in 10.2, 10c ("Attempt 2"
+is right, the later plans are not), 11 ("Test candidate") and 12b; M6 as best tree (10g, retired in
+12b); "grouping becomes harmful" on B/16 (true only at H/14). [WORKLOG.md](WORKLOG.md) section 4
+lists every correction.
+
+---
+
+Sections 1–10 record the phase-1 results, including the MSP control and mistake severity. Later
+sections follow the experiments in the order they ran.
 
 ## 1. Setup
 
@@ -194,20 +257,36 @@ Both novelty rules produced the same closed-set severity for each flat head. Ind
 
 ## 8. Figures
 
-Run `.venv/bin/python make_figs.py` to create English-language PNGs and vector PDFs in `figs/`.
+Figures 1–6 are regenerated by `.venv/bin/python make_figs.py` (PNG and vector PDF). Figures 7–12
+are image montages produced during the experiments and saved as PNG.
 
-| File | Figure | Contents |
-| --- | --- | --- |
-| `fig1_threshold` | Figure 1 | Score separation as K changes and test rejection rates |
-| `fig2_prior` | Figure 2 | Prior sensitivity and estimated CE minima |
-| `fig3_transductive` | Figure 3 | Controlled K shift and the test effect of shifting the bias |
-| `fig4_hierarchies` | Figure 4 | M1, M2, M3, and the shuffled control |
+| File | Figure | Section | Contents |
+| --- | --- | --- | --- |
+| `fig1_threshold` | 1 | 3.2 | Score separation as K changes, and test rejection rates |
+| `fig2_prior` | 2 | 3.3 | Prior sensitivity and estimated CE minima |
+| `fig3_transductive` | 3 | 4.2 | Controlled K shift and the effect of shifting the bias |
+| `fig4_hierarchies` | 4 | 5 | M1, M2, M3 and the shuffled control |
+| `fig5_per_superclass` | 5 | 10d | Grouping effect localised to reptile, bird and dog as controls |
+| `fig6_rate_sweep` | 6 | 10d | Accuracy against the forced novel-subclass rate |
+| `fig7a_vocab_only_novel`, `fig7b_trained_only_novel` | 7 | 13 | Test images the vocabulary and trained roots disagree on |
+| `fig8_h14_vs_attempt1` | 8 | 14 | Superclass labels changed by the H/14 vocabulary root |
+| `fig9_attempt4_swaps` | 9 | 15 | Subclass labels changed by kNN and the prompt-matched bank |
+| `fig10_crowd_swaps` | 10 | 15 | Subclass labels changed by the crowd signal |
+| `fig11_sr_variants` | 11 | 16 | Bicubic against three super-resolution models |
+| `fig12_convnext_swaps` | 12 | 17 | Subclass labels changed by ConvNeXt-22k image evidence |
 
 ## 9. Reproduction
 
-Use the commands in [README.md](README.md). The committed feature cache and splits can be used without extraction. Phase-1 hard labels are in `runs/m1/test_pred_<method>[_msp][_tr].csv`. The corresponding probability arrays can be regenerated with the baseline command.
+Use the commands in [README.md](README.md). The B/32 cache and the splits are committed; the H/14,
+B/16 and ConvNeXt caches are not (tens of MB each) and are regenerated by the extraction commands
+there. The four graded submissions are frozen in `runs/submitted/attempt{1,2,3,4}.csv`, with their
+scores and model names in `runs/submitted/README.md`.
+The held-out sets used throughout are `splits.json` and `runs/combo/splits/h10{1,2,3}.json`.
 
 ## 10. Submission budget
+
+> The plan below was written before any submission and was superseded by what the leaderboard
+> showed; the actual attempts are in the table at the top of this file.
 
 ### 10.1 Phase-1 candidate
 

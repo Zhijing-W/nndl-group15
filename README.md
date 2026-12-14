@@ -4,7 +4,45 @@ COMS 4776 course project by Zhijing Wu (zw3155) and Shun Yan (sy3208).
 
 Each 64×64 image needs two labels: a superclass (bird, dog, reptile, or novel) and a subclass (one of 87 known labels or novel). We compare a flat model (M1), a superclass-to-subclass tree (M2), and a tree with semantic reptile groups (M3). A shuffled M3 control preserves the structure and group sizes while changing membership.
 
-See [EXPERIMENTS.md](EXPERIMENTS.md) for results, figures, and interpretation.
+See [EXPERIMENTS.md](EXPERIMENTS.md) for results, figures, and interpretation (start with its
+"Read this first" page), and [WORKLOG.md](WORKLOG.md) for why each change was made and who made it.
+
+## Final pipeline (leaderboard attempt 4: superclass 99.60%, subclass 91.25%)
+
+All models are frozen. The large feature caches are not committed; the first block regenerates them
+(roughly an hour for ViT-H/14 and 35 minutes for ConvNeXt on an Apple-silicon GPU; use
+`--device cuda` or `cpu` elsewhere).
+
+```bash
+uv pip install --python .venv/bin/python open_clip_torch torch torchvision timm nltk \
+    numpy pandas scipy scikit-learn matplotlib
+D=Released_Data_NNDL_2025
+P=.venv/bin/python
+$P -c "import nltk; nltk.download('wordnet'); nltk.download('omw-1.4')"
+
+# 1. features and text banks
+$P phase1_starter.py extract --data $D --train_dir $D/train_images --test_dir $D/test_images \
+    --out feats_h14 --arch ViT-H-14-quickgelu --pretrained dfn5b --bs 32 --device mps
+$P imagenet_vocab.py --save-bank --feats feats_h14 --device mps           # ImageNet class names
+$P imagenet_vocab.py --save-bank --exact --feats feats_h14 --device mps   # generation-prompt format
+$P extract_in22k.py --out feats_cnx22k                                     # ConvNeXt-L ImageNet-22k
+
+# 2. attempt 4 -> runs/attempt4_final/test_pred_m2_rate_match.csv
+$P hierarchy.py --data $D --feats feats_h14 --feats-scale 100 \
+    --root-feats feats_h14 --root-scale 100 --vocab-root --root-bank imagenet_text.npy \
+    --bank imagenet_text_exact.npy --vocab-sub --vocab-sub-weight 0.5 \
+    --knn-weight 2 --crowd-weight 3 --aux-feats feats_cnx22k --img-from-aux \
+    --models m2 --target-sup 0.2828 --target-sub 0.80 --no-mean-match --out runs/attempt4_final
+```
+
+Attempt 3 is the same command with `--bank imagenet_text.npy` and without `--knn-weight`,
+`--crowd-weight`, `--aux-feats` and `--img-from-aux`. For offline evaluation add `--validation-only`
+and `--splits` with `splits.json` or one of `runs/combo/splits/h10{1,2,3}.json`; `hierarchy.py`
+prints paired per-seed differences. The uploaded files are frozen in `runs/submitted/`.
+
+Options that were tried and are off by default: `--w22` (22k classifier novelty), `--smooth`
+(label propagation), an extended WordNet bank (`imagenet_vocab.py --extend`), and the
+super-resolution pilot in `runs/sr/`; EXPERIMENTS.md sections 15–17 explain why.
 
 ## Setup
 

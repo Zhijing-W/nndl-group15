@@ -5,7 +5,8 @@ narrative. Numbers, tables and figures live in [EXPERIMENTS.md](EXPERIMENTS.md);
 **who did what** and **why each change was made**: what we saw, what was wrong, what we tried, and
 what happened.
 
-Last updated 2026-12-13, after leaderboard attempt 4 (one attempt left).
+Last updated 2026-12-13. **Final state**: attempt 4 is the final submission; the fifth was left
+unused (section 6). Section 7 is the hand-off for writing the report.
 
 ---
 
@@ -331,9 +332,60 @@ seed.
 
 | # | File | Super (o/s/u) | Sub (o/s/u) |
 | --- | --- | --- | --- |
-| 1 | `runs/submitted/test_pred_m3_mean_match.csv` | 88.10 / 92.84 / 76.08 | 86.55 / 59.07 / 93.97 |
-| 2 | `runs/hierarchy/test_pred_m3_rate_match.csv` (then) | 87.60 / 91.25 / 78.35 | 85.57 / 64.70 / 91.21 |
-| 3 | `runs/attempt3_h14/test_pred_m2_rate_match.csv` | 99.60 / 99.60 / 99.59 | 88.86 / 70.34 / 93.85 |
-| 4 | `runs/attempt4_final/test_pred_m2_rate_match.csv` | 99.60 / 99.60 / 99.59 | 91.25 / 75.98 / 95.38 |
+| 1 | `runs/submitted/attempt1.csv` | 88.10 / 92.84 / 76.08 | 86.55 / 59.07 / 93.97 |
+| 2 | `runs/submitted/attempt2.csv` | 87.60 / 91.25 / 78.35 | 85.57 / 64.70 / 91.21 |
+| 3 | `runs/submitted/attempt3.csv` | 99.60 / 99.60 / 99.59 | 88.86 / 70.34 / 93.85 |
+| **4 (final)** | `runs/submitted/attempt4.csv` | **99.60 / 99.60 / 99.59** | **91.25 / 75.98 / 95.38** |
 
-Leaderboard closes December 18. Team name `Group 15`.
+All four are frozen copies of what was uploaded; `runs/submitted/README.md` has the leaderboard model
+names. Team name `Group 15`; the leaderboard closes December 18.
+
+**Why the fifth attempt was not used.** Fitting a binormal model to attempt 4 reproduces it (91.27
+predicted, 91.25 measured) and puts the accuracy-optimal subclass rate at ~81%, worth +0.03 points:
+the top of the curve is flat. Any remaining gain would need a better ranking, and the candidates left
+had no validated margin large enough to justify spending the last attempt.
+
+---
+
+## 7. Hand-off for writing the report
+
+**Where to read.** The top page of [EXPERIMENTS.md](EXPERIMENTS.md) ("Read this first") has the final
+results, the final pipeline, eleven findings with their sections and figures, and the list of
+superseded claims. This file explains why each step was taken. [README.md](README.md) has the
+reproduction commands.
+
+**A suggested arc.** The proposal's question was where in a label hierarchy to declare novelty.
+The answer the experiments support is layered:
+
+1. *Where the cut sits matters more than what score is cut* — the threshold-transfer failure
+   (finding 1), the rule-form result (2), and the accuracy-optimal rate (4).
+2. *Hierarchy helps only where it matches the features* — the per-superclass localisation and
+   the shuffled control (5), the selection lesson (6), and the reversal at strong features (8).
+3. *What finally moved the leaderboard was knowing what else exists* — open-vocabulary decoding
+   against ImageNet (7) with a frontier backbone (8) and blended detectors (9); then, for the
+   near-twins that remain, evidence from images rather than names (10).
+4. *Negative results* worth reporting: the WordNet and 22k-head vocabularies, label propagation,
+   input restoration (10, 11), and the M6 / B/16 claims that did not survive more held-out sets.
+
+**Be explicit about benchmark-specific parts.** The leaderboard prior inversion, decoding over
+animals only, the generation-prompt text bank, and the strength of the kNN and crowd terms all
+depend on how this dataset was built (ImageNet classes, one prompt template, bulk generation). They
+should be named as such, separately from the general results; section 2 tags every step.
+
+**Methodology to state once.** Every comparison after the merge review uses matched decoded rates,
+paired per-seed differences, and — from section 12b on — four held-out sets (12 paired runs).
+Offline estimates overstate seen accuracy and understate novel-subclass accuracy, for the reason in
+section 2.4; the crowd term's offline gain is inflated by validation's class-count imbalance.
+
+**Equations and a conjecture for the quality criterion.** The proposal's equations 1–3 are
+implemented as written (section 5). The threshold-transfer result can be stated formally: for a
+fixed novel logit, the top known-class score of a novel image is non-decreasing in the number of
+known classes while a seen image's is held by its true class, so a threshold fitted with fewer known
+classes under-rejects with more (Figure 1 is the evidence).
+
+**Contribution statement.** Section 1 lists who did what, dated and by file.
+
+**Known limitations to state.** No fine-tuning (CLIP-Adapter undone, LoRA cut); seen-subclass
+accuracy (75.98%) is the weak point and comes from near-twin species ImageNet has and we lack
+images of; the offline proxy does not reproduce the test novel pool (36% of its novel subclasses are
+novel superclasses).
