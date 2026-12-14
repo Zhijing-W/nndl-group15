@@ -267,6 +267,7 @@ class SubVocab:
     scale: float
     weight: float = 1.0    # 1 = vocabulary alone; 0.5 = average the two log-odds
     knn: float = 0.0       # weight on image-to-image evidence from the training set (0 = off)
+    super_of: np.ndarray | None = None  # superclass of each bank row, when the bank goes beyond ImageNet
 
 
 def knn_closeness(F, ref, ref_sup, sup, k=5):
@@ -290,15 +291,17 @@ def vocab_leaves(leaves, F, sv, known, parent, ref=None, ref_sup=None):
     Held-out subclasses count as neighbours during validation, which is what makes this testable
     offline: they are exactly the novel breeds inside known superclasses."""
     from imagenet_vocab import SUPER_OF, N_ANIMAL
-    z = sv.scale * F @ sv.bank[:N_ANIMAL].T
+    bank, sup_of = (sv.bank, sv.super_of) if sv.super_of is not None else \
+        (sv.bank[:N_ANIMAL], SUPER_OF[:N_ANIMAL])
+    z = sv.scale * F @ bank.T
     z -= z.max(1, keepdims=True)
     q = np.exp(z)
     q /= q.sum(1, keepdims=True)
-    ours = np.zeros(N_ANIMAL, dtype=bool)
+    ours = np.zeros(len(bank), dtype=bool)
     ours[sv.sub2inet[np.asarray(known)]] = True
     out = leaves.copy()
     for sup in range(N_SUPER):
-        rng = SUPER_OF[:N_ANIMAL] == sup
+        rng = sup_of == sup
         own, nb = q[:, rng & ours].sum(1), q[:, rng & ~ours].sum(1)
         v = nb / np.clip(own + nb, 1e-12, None)
         mask = parent == sup
@@ -760,9 +763,17 @@ def main():
     split = load_splits(args.splits)
     sub_vocab = None
     if args.vocab_sub:
-        sub_vocab = SubVocab(np.load(Path(args.feats) / args.bank),
+        bank_path = Path(args.feats) / args.bank
+        side = bank_path.with_name(bank_path.stem + "_super.npy")
+        bank = np.load(bank_path)
+        super_of = None
+        if side.exists():  # extended bank: drop the object rows, keep every animal row
+            super_of = np.load(side)
+            keep = super_of >= 0
+            bank, super_of = bank[keep], super_of[keep]
+        sub_vocab = SubVocab(bank,
                              np.load(Path(args.feats) / "imagenet_sub_index.npy"), meta["logit_scale"],
-                             args.vocab_sub_weight, args.knn_weight)
+                             args.vocab_sub_weight, args.knn_weight, super_of)
     y_sup, y_sub = (train[k].to_numpy() for k in ("superclass_index", "subclass_index"))
     text, scale = (t_sup, t_sub), meta["logit_scale"]
     priors = {"sup": args.sup_prior, "sub": args.sub_prior}

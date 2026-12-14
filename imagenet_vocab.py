@@ -121,11 +121,90 @@ def exact_bank(arch, pretrained, data, device):
     return np.concatenate(out)
 
 
+# Generic dog words that are leaves under dog.n.01 in WordNet but are not breeds.
+_NOT_BREEDS = {"puppy", "pooch", "doggie", "doggy", "cur", "mongrel", "mutt", "lapdog",
+               "feist", "pariah dog", "pye-dog", "pie-dog", "toy", "hound", "barker", "bow-wow"}
+
+
+def extended_species(data):
+    """Animal names beyond ImageNet-1k, in our three superclasses.
+
+    Some unseen test classes are species ImageNet-1k lacks -- gulls, pheasants, puffins,
+    cardinals, leopard geckos. With no row of their own in the bank, their mass lands on the
+    nearest class, which is often one of ours, so they are accepted as known. WordNet supplies
+    the missing names. Kept: leaf synsets (species, breeds), and for birds and reptiles only those
+    filed under a genus, which drops words like "nestling". Dropped: anything whose name already
+    is an ImageNet animal class or one of our subclasses, and anything that sits above or below
+    one of our 87 classes, since a row for "terrier" would drain every terrier we know."""
+    from nltk.corpus import wordnet as wn
+    roots = {0: ["bird.n.01"], 1: ["dog.n.01"], 2: ["reptile.n.01", "amphibian.n.03"]}
+    norm = lambda x: x.replace("_", " ").lower().strip()
+    taken = {norm(n) for n in IMAGENET_CLASSNAMES[:N_ANIMAL]}
+    taken |= {norm(n) for n in ResNet50_Weights.IMAGENET1K_V1.meta["categories"][:N_ANIMAL]}
+    m = ps.read_csv(f"{data}/subclass_mapping.csv")
+    ours_names = {norm(x) for full in m["class"].tolist()[:ps.N_SUB] for x in full.split(",")}
+    taken |= ours_names
+    ours_syn = set()
+    for sup, rs in roots.items():
+        for r in rs:
+            for syn in wn.synset(r).closure(lambda x: x.hyponyms()):
+                if any(norm(l.name()) in ours_names for l in syn.lemmas()):
+                    ours_syn.add(syn)
+    out, seen = [], set()
+    for sup, rs in roots.items():
+        for r in rs:
+            for syn in wn.synset(r).closure(lambda x: x.hyponyms()):
+                if syn.hyponyms() or syn in seen:
+                    continue
+                names = [norm(l.name()) for l in syn.lemmas()]
+                if any(n in taken for n in names):
+                    continue
+                if sup != 1 and not syn.member_holonyms():
+                    continue
+                if sup == 1 and names[0] in _NOT_BREEDS:
+                    continue
+                up = set(syn.closure(lambda x: x.hypernyms()))
+                if up & ours_syn:
+                    continue
+                seen.add(syn)
+                out.append((", ".join(l.name().replace("_", " ") for l in syn.lemmas()), sup))
+    return out
+
+
+@torch.no_grad()
+def extended_bank(arch, pretrained, data, device):
+    """1000 exact-prompt ImageNet rows, then one row per extra species. Returns the bank and a
+    superclass label per row: -1 for the ImageNet object classes (never decoded), 3 for animals
+    outside our three ranges, 0-2 otherwise."""
+    base = exact_bank(arch, pretrained, data, device)
+    extra = extended_species(data)
+    model, _, _ = open_clip.create_model_and_transforms(arch, pretrained=pretrained, device=device)
+    tok = open_clip.get_tokenizer(arch)
+    word = {0: "bird", 1: "dog", 2: "reptile"}
+    P = [ps.DESC_TMPL.format(sup=word[s], sub=n) for n, s in extra]
+    rows = []
+    for i in range(0, len(P), 100):
+        t = model.encode_text(tok(P[i:i + 100]).to(device)).float()
+        rows.append((t / t.norm(dim=-1, keepdim=True)).cpu().numpy())
+    sup = SUPER_OF.copy()
+    sup[N_ANIMAL:] = -1
+    return (np.concatenate([base] + rows),
+            np.concatenate([sup, np.array([s for _, s in extra])]),
+            [n for n, _ in extra])
+
+
 def save_bank(a):
     """Cache the 1000-class text bank next to the image features it belongs to."""
     import json, os
     meta = json.load(open(os.path.join(a.feats, "meta.json")))
-    if a.exact:
+    if a.extend:
+        T, sup, names = extended_bank(meta["arch"], meta["pretrained"], a.data, a.device)
+        name = "imagenet_text_exact_ext.npy"
+        np.save(os.path.join(a.feats, "imagenet_text_exact_ext_super.npy"), sup)
+        with open(os.path.join(a.feats, "imagenet_text_exact_ext_names.txt"), "w") as f:
+            f.write("\n".join(names))
+        print("extra species by superclass:", {k: int((sup[1000:] == k).sum()) for k in range(3)})
+    elif a.exact:
         T = exact_bank(meta["arch"], meta["pretrained"], a.data, a.device)
         name = "imagenet_text_exact.npy"
     else:
@@ -140,6 +219,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--save-bank", action="store_true", help="only cache the text bank for --feats")
     p.add_argument("--exact", action="store_true", help="with --save-bank: use the generation prompt format")
+    p.add_argument("--extend", action="store_true", help="with --save-bank: exact prompts plus WordNet species")
     p.add_argument("--data", default="Released_Data_NNDL_2025")
     p.add_argument("--feats", default="feats_c1")
     p.add_argument("--arch", default="ViT-B-32")

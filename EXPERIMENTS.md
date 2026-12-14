@@ -954,3 +954,25 @@ so the only change is the subclass ranking. It moves 289 subclass labels: 144 ac
 > gulls attempt 3 had called albatross, a horned lizard and a pterosaur it had called frilled
 > lizard, a golden pheasant it had called cock, a leopard gecko it had called banded gecko; three
 > are unclear.
+
+### Tried and dropped: extending the vocabulary beyond ImageNet
+
+Some unseen test species are absent from ImageNet-1k — the attempt-4 swaps included gulls named
+albatross and a golden pheasant named cock — so their mass lands on one of our classes and they are
+accepted. `imagenet_vocab.py --save-bank --extend` adds 591 WordNet species (389 birds, 178 reptiles
+and amphibians, 24 dog breeds): leaf synsets, filed under a genus for birds and reptiles, with
+anything already in ImageNet, any of our own classes, and anything above or below them removed.
+
+| Check | Result |
+| --- | --- |
+| Offline, four held-out sets, matched rate | **−3.09 points**, 0 of 12; AUROC 0.968 → 0.944 |
+| Known training images whose top-1 becomes a new species | 25.6% (bird 25.7%, dog 0.5%, reptile **47.7%**) |
+| Test images we accept as known whose top-1 is a new species | 32.7% |
+
+The second and third rows are what decide it. If the new rows were catching genuinely novel test
+species, the third would far exceed the second; it barely does. By eye, the test images the new rows
+claim are mostly our own classes taken by near-identical WordNet species — an iguana by "siren",
+roosters by "cock of the rock", an anole by "fringe-toed lizard" — and the rest are pairs no one
+can separate at 64×64 (emperor and king penguin, purple and house finch). WordNet lists species by
+taxonomy; without training images of them, many are only names to the model, and names cannot
+separate twins. Not used.
