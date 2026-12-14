@@ -266,9 +266,20 @@ class SubVocab:
     sub2inet: np.ndarray   # (87,) ImageNet index of each subclass
     scale: float
     weight: float = 1.0    # 1 = vocabulary alone; 0.5 = average the two log-odds
+    knn: float = 0.0       # weight on image-to-image evidence from the training set (0 = off)
 
 
-def vocab_leaves(leaves, F, sv, known, parent):
+def knn_closeness(F, ref, ref_sup, sup, k=5):
+    """Mean cosine similarity to the k nearest training images of superclass `sup`.
+
+    Test images of a known subclass were generated from the same prompt as its training images, so
+    they sit close to the training set; a novel breed came from a different prompt. This is image-to-
+    image evidence, independent of the two image-to-text scores it is blended with."""
+    S = F @ ref[ref_sup == sup].T
+    return np.sort(S, 1)[:, -k:].mean(1)
+
+
+def vocab_leaves(leaves, F, sv, known, parent, ref=None, ref_sup=None):
     """Replace each superclass node's novel mass with the vocabulary's.
 
     Inside superclass s the 1000-way softmax splits s's ImageNet range into the subclasses we know
@@ -297,6 +308,9 @@ def vocab_leaves(leaves, F, sv, known, parent):
             t = np.clip(1 - k.sum(1), 1e-6, 1 - 1e-6)
             vv = np.clip(v, 1e-6, 1 - 1e-6)
             lo = sv.weight * np.log(vv / (1 - vv)) + (1 - sv.weight) * np.log(t / (1 - t))
+            if sv.knn and ref is not None:
+                c = knn_closeness(F, ref, ref_sup, sup)
+                lo = lo - sv.knn * (c - c.mean()) / (c.std() + 1e-9)   # closer to training = less novel
             v = 1 / (1 + np.exp(-lo))
         out[:, mask] = (1 - v)[:, None] * k / np.clip(k.sum(1, keepdims=True), 1e-12, None)
     return out
@@ -436,7 +450,8 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
             params = {node: head.fit(cal) for node, head in heads.items()}
             sub_prob = subclass_probabilities(heads, score, params)
             if sub_vocab is not None and not flat:
-                sub_prob = vocab_leaves(sub_prob, X[val][score], sub_vocab, np.unique(y_sub[train]), parent)
+                sub_prob = vocab_leaves(sub_prob, X[val][score], sub_vocab, np.unique(y_sub[train]), parent,
+                                        X[train], y_sup[train])
             fold_sub_prior = (targets[cal] == NOVEL_SUB).mean()
             for mode, (sup, sub) in predictions.items():
                 if mode == "rate_match":
@@ -517,7 +532,8 @@ def rate_sweep(seed, split, model, X, y_sup, y_sub, text, scale, parent, group_m
             params = {node: head.fit(cal) for node, head in heads.items()}
             sub_prob = subclass_probabilities(heads, score, params)
             if sub_vocab is not None and not flat:
-                sub_prob = vocab_leaves(sub_prob, X[val][score], sub_vocab, np.unique(y_sub[train]), parent)
+                sub_prob = vocab_leaves(sub_prob, X[val][score], sub_vocab, np.unique(y_sub[train]), parent,
+                                        X[train], y_sup[train])
             r = root_prob[score]
             d = match_rate(t, lambda x: (decode(*compose(r, sub_prob, parent, flat, 0.0, x),
                                                 parent)[1] == NOVEL_SUB).mean())
@@ -597,7 +613,7 @@ def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, 
         def leaves_of(sp_params):
             lv = subclass_probabilities(heads, ids, sp_params)
             if sub_vocab is not None and not flat:
-                lv = vocab_leaves(lv, Xte, sub_vocab, np.arange(N_SUB), parent)
+                lv = vocab_leaves(lv, Xte, sub_vocab, np.arange(N_SUB), parent, X, y_sup)
             return lv
         components = [(root.predict(ids, rp) if vocab_root is None else vocab_root,
                        leaves_of(sp[model][0]),
@@ -677,6 +693,11 @@ def main():
     parser.add_argument("--root-scale", type=float, help="override logit_scale of --root-feats")
     parser.add_argument("--vocab-sub-weight", type=float, default=1.0,
                         help="with --vocab-sub: weight on the vocabulary's log-odds of novel (rest on the tree)")
+    parser.add_argument("--bank", default="imagenet_text.npy",
+                        help="text-bank file inside the feature caches (imagenet_text_exact.npy for the generation prompt)")
+    parser.add_argument("--root-bank", help="text-bank file for --vocab-root (default: --bank)")
+    parser.add_argument("--knn-weight", type=float, default=0.0,
+                        help="with --vocab-sub: add standardized closeness to the training images")
     parser.add_argument("--vocab-sub", action="store_true",
                         help="take each superclass node's novel-subclass mass from open-vocabulary decoding "
                              "(needs imagenet_text.npy and imagenet_sub_index.npy in --feats)")
@@ -733,15 +754,15 @@ def main():
             root_meta = {**root_meta, "logit_scale": args.root_scale}
         root_features = RootFeatures(root_X, root_text, root_meta["logit_scale"], root_Xte)
         if args.vocab_root:
-            root_features.vocab = np.load(Path(args.root_feats) / "imagenet_text.npy")
+            root_features.vocab = np.load(Path(args.root_feats) / (args.root_bank or args.bank))
     if any(parent[leaf] != 2 for leaves in REPTILE_GROUPS.values() for leaf in leaves):
         raise ValueError("Released subclass IDs do not match the reptile grouping.")
     split = load_splits(args.splits)
     sub_vocab = None
     if args.vocab_sub:
-        sub_vocab = SubVocab(np.load(Path(args.feats) / "imagenet_text.npy"),
+        sub_vocab = SubVocab(np.load(Path(args.feats) / args.bank),
                              np.load(Path(args.feats) / "imagenet_sub_index.npy"), meta["logit_scale"],
-                             args.vocab_sub_weight)
+                             args.vocab_sub_weight, args.knn_weight)
     y_sup, y_sub = (train[k].to_numpy() for k in ("superclass_index", "subclass_index"))
     text, scale = (t_sup, t_sub), meta["logit_scale"]
     priors = {"sup": args.sup_prior, "sub": args.sub_prior}

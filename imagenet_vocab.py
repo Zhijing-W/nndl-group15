@@ -95,19 +95,51 @@ def offline(pred, y_sup, y_sub, sub2inet, held):
     return r
 
 
+def exact_prompts(data):
+    """Prompts in the exact form the images were generated from, as train_data.csv shows:
+    "nature photograph of a dog, specifically a Maltese dog, Maltese terrier, Maltese, centered ...".
+    Our 87 classes get their full synonym strings from subclass_mapping.csv; other ImageNet classes
+    get their name inside the same frame, with the superclass word of the range they fall in."""
+    m = ps.read_csv(f"{data}/subclass_mapping.csv").sort_values("index")
+    full = dict(zip(imagenet_index_of_subclasses(data), m["class"].tolist()[:ps.N_SUB]))
+    word = {0: "bird", 1: "dog", 2: "reptile", ps.NOVEL_SUPER: "animal"}
+    out = []
+    for i, name in enumerate(IMAGENET_CLASSNAMES):
+        out.append(ps.DESC_TMPL.format(sup=word[int(SUPER_OF[i])], sub=full.get(i, name)))
+    return out
+
+
+@torch.no_grad()
+def exact_bank(arch, pretrained, data, device):
+    model, _, _ = open_clip.create_model_and_transforms(arch, pretrained=pretrained, device=device)
+    tok = open_clip.get_tokenizer(arch)
+    P = exact_prompts(data)
+    out = []
+    for i in range(0, len(P), 100):
+        t = model.encode_text(tok(P[i:i + 100]).to(device)).float()
+        out.append((t / t.norm(dim=-1, keepdim=True)).cpu().numpy())
+    return np.concatenate(out)
+
+
 def save_bank(a):
     """Cache the 1000-class text bank next to the image features it belongs to."""
     import json, os
     meta = json.load(open(os.path.join(a.feats, "meta.json")))
-    T = text_bank(meta["arch"], meta["pretrained"], [GEN_TMPL], a.device)
-    np.save(os.path.join(a.feats, "imagenet_text.npy"), T.astype(np.float32))
+    if a.exact:
+        T = exact_bank(meta["arch"], meta["pretrained"], a.data, a.device)
+        name = "imagenet_text_exact.npy"
+    else:
+        T = text_bank(meta["arch"], meta["pretrained"], [GEN_TMPL], a.device)
+        name = "imagenet_text.npy"
+    np.save(os.path.join(a.feats, name), T.astype(np.float32))
     np.save(os.path.join(a.feats, "imagenet_sub_index.npy"), imagenet_index_of_subclasses(a.data))
-    print("saved", os.path.join(a.feats, "imagenet_text.npy"), T.shape, flush=True)
+    print("saved", os.path.join(a.feats, name), T.shape, flush=True)
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--save-bank", action="store_true", help="only cache the text bank for --feats")
+    p.add_argument("--exact", action="store_true", help="with --save-bank: use the generation prompt format")
     p.add_argument("--data", default="Released_Data_NNDL_2025")
     p.add_argument("--feats", default="feats_c1")
     p.add_argument("--arch", default="ViT-B-32")

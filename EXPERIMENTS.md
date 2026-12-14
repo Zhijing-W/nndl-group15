@@ -899,3 +899,58 @@ Against attempt 1 it changes 1,322 superclass labels. Sampled from each side:
 > H/14 says bird or dog, attempt 1 said novel — German shepherds, terriers, collies, penguins, a
 > grouse. Bottom: the only eight images where both call a known superclass but disagree on which —
 > pterosaurs, reptile to H/14 and bird to attempt 1.
+
+## 15. Attempt 3, graded, and closing the subclass gap
+
+Submitted `runs/attempt3_h14/test_pred_m2_rate_match.csv` as `M2-H14-vocab-ratematch`.
+
+| | Overall | Seen | Unseen |
+| --- | ---: | ---: | ---: |
+| Superclass, attempt 1 | 88.10% | 92.84% | 76.08% |
+| **Superclass, attempt 3** | **99.60%** | **99.60%** | **99.59%** |
+| Subclass, attempt 1 | 86.55% | 59.07% | 93.97% |
+| **Subclass, attempt 3** | **88.86%** | **70.34%** | 93.85% |
+
+The superclass problem is solved. The subclass inverts to p = 0.7877 again. Its remaining error is
+almost entirely false rejection: of the 8,944 images decoded as a novel subclass about 8,262 are
+truly novel, so ~682 of the ~2,377 seen-subclass images (28.7%) were rejected, while wrong-breed
+naming among the accepted ones is under 1%. The detector, not the namer, is what is left.
+
+The rejected images that sit closest to the training set are mostly near-twins of our classes —
+box turtles beside our terrapins, what look like Yorkshire and Irish terriers beside our silky and
+Lakeland terriers — which ImageNet has and we do not. The novel-subclass pool on the test set is
+full of fine-grained neighbours, which is why validation, whose novel pool is twelve hidden
+breeds, overstates seen accuracy at the same rate.
+
+### Two additions, both re-tested on all four held-out sets (H/14 M2, matched rate)
+
+| | Estimated subclass accuracy | Paired against the row above |
+| --- | ---: | --- |
+| Tree + vocabulary blend (attempt 3) | 88.36% | |
+| + image-to-image kNN evidence, `--knn-weight 2` | 89.09% | +0.73, 10 / 12 |
+| + text bank in the exact generation-prompt format | **89.79%** | +0.69, 11 / 12 |
+
+*kNN.* Test images of a known subclass were generated from the same prompt as its training images,
+so the standardized mean similarity to the five nearest training images of the same superclass is
+subtracted from the novel log-odds. On B/32 this signal had AUROC 0.755; on H/14 it reaches 0.893,
+comparable to the tree. The gain plateaus at β = 2–3, with consistency falling beyond.
+
+*Exact prompts.* The bank had used "nature photograph of a {name}, ...". Every image was generated
+from "nature photograph of a {superclass}, specifically a {full synonym string}, ...", so the bank
+now uses that frame (`imagenet_vocab.py --save-bank --exact`). Zero-shot, it cuts false novel
+subclasses from 13.9% to 9.9% and lifts seen subclass accuracy from 76.8% to 80.5% — exactly the
+error attempt 3 paid for. The root keeps the attempt-3 bank, which already scores 99.6%.
+
+### Attempt 4 candidate
+
+`runs/attempt4_h14/test_pred_m2_rate_match.csv`, at the same rates as attempt 3 (28.28% / 80.01%),
+so the only change is the subclass ranking. It moves 289 subclass labels: 144 accepted that attempt
+3 rejected, 145 rejected that it accepted, and one superclass label.
+
+![Swaps between attempts 3 and 4](figs/fig9_attempt4_swaps.png)
+
+> **Figure 9** Top: now accepted — four West Highland white terriers, a wheaten terrier, a
+> crocodile, a mud turtle, geckos and a frog, all among our classes. Bottom: now rejected — two
+> gulls attempt 3 had called albatross, a horned lizard and a pterosaur it had called frilled
+> lizard, a golden pheasant it had called cock, a leopard gecko it had called banded gecko; three
+> are unclear.
