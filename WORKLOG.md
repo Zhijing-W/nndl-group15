@@ -5,7 +5,7 @@ narrative. Numbers, tables and figures live in [EXPERIMENTS.md](EXPERIMENTS.md);
 **who did what** and **why each change was made**: what we saw, what was wrong, what we tried, and
 what happened.
 
-Last updated 2026-12-13, after leaderboard attempt 3 and before attempt 4.
+Last updated 2026-12-13, after leaderboard attempt 4 (one attempt left).
 
 ---
 
@@ -17,7 +17,7 @@ Last updated 2026-12-13, after leaderboard attempt 3 and before attempt 4.
 | Attempt 1 | 88.10 / 86.55 | B/32, M3 WordNet tree, fitted novel logits, mean-matched calibration | General |
 | Attempt 2 | 87.60 / 85.57 | same model, decoded novel rate set to the measured prior | General (control) |
 | Attempt 3 | **99.60** / 88.86 | ViT-H/14, open-vocabulary root over ImageNet animal classes, M2 tree, tree+vocabulary novelty | Mostly general, two benchmark-specific parts |
-| Attempt 4 (candidate) | — | + kNN and crowd evidence on ConvNeXt-22k features, + generation-prompt text bank | Mixed |
+| Attempt 4 | 99.60 / **91.25** | + kNN and crowd evidence on ConvNeXt-22k features, + generation-prompt text bank | Mixed |
 
 **Tags.** *General*: would carry over to another open-set, label-hierarchy problem. *Benchmark-
 specific*: works because of how this dataset was built (classes taken from ImageNet, every image
@@ -334,6 +334,6 @@ seed.
 | 1 | `runs/submitted/test_pred_m3_mean_match.csv` | 88.10 / 92.84 / 76.08 | 86.55 / 59.07 / 93.97 |
 | 2 | `runs/hierarchy/test_pred_m3_rate_match.csv` (then) | 87.60 / 91.25 / 78.35 | 85.57 / 64.70 / 91.21 |
 | 3 | `runs/attempt3_h14/test_pred_m2_rate_match.csv` | 99.60 / 99.60 / 99.59 | 88.86 / 70.34 / 93.85 |
-| 4 | candidate: `runs/attempt4_final/test_pred_m2_rate_match.csv` | — | — |
+| 4 | `runs/attempt4_final/test_pred_m2_rate_match.csv` | 99.60 / 99.60 / 99.59 | 91.25 / 75.98 / 95.38 |
 
 Leaderboard closes December 18. Team name `Group 15`.

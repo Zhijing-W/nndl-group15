@@ -1102,3 +1102,23 @@ superclass label.
 > as our classes, one rooster wrongly. Top, newly accepted: Airedale, Lakeland, wheaten terriers and
 > a miniature schnauzer correctly; a gull, a tortoise and two toads wrongly. Roughly 60–65% right on
 > each side.
+
+## 18. Attempt 4, graded, and where the rate stands
+
+Submitted `runs/attempt4_final/test_pred_m2_rate_match.csv`.
+
+| | Overall | Seen | Unseen |
+| --- | ---: | ---: | ---: |
+| Superclass, attempt 4 | 99.60% | 99.60% | 99.59% |
+| Subclass, attempt 3 | 88.86% | 70.34% | 93.85% |
+| **Subclass, attempt 4** | **91.25%** | **75.98%** | **95.38%** |
+
+Same decoded rate as attempt 3 (80.0%), and seen and unseen accuracy both rose, so the gain is a
+better ranking rather than a different operating point: false rejections of known breeds fell
+from 682 to 549 and accepted novel images from 541 to 407. Under an equal-variance binormal model
+the subclass detector moved from d′ = 2.10 (AUROC ≈ 0.932) to d′ = 2.42 (≈ 0.956). The subclass
+novel share inverts to 0.7871 again.
+
+**The rate is already at its optimum.** The same model reproduces attempt 4 at 80% (91.27 predicted,
+91.25 measured) and puts the accuracy-optimal rate at about 81%, worth +0.03 points — the top of the
+curve is flat (91.14 at 79%, 91.25 at 82%). Further gains have to come from the ranking.
