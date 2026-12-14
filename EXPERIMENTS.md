@@ -1010,3 +1010,35 @@ deliberately because of the inflation.
 
 Candidate for the next submission: `runs/attempt4_crowd_h14/test_pred_m2_rate_match.csv` (kNN,
 generation-prompt bank and crowd on top of attempt 3, same decoded rates 28.27% / 80.01%).
+
+## 16. Input-side study: removing compression and super-resolving
+
+The images are 64×64 JPEG at quality ~75 (median 1.75 KB, compression ~6.8:1; 8×8 = 64 JPEG
+blocks per image), upscaled 3.5× by bicubic interpolation for CLIP. Detail lost at 64 px cannot be
+recovered, but the *domain gap* could matter: CLIP was not trained on blocky, blurred inputs. Two
+questions were separated with one Swin2SR real-world ×4 model (`runs/sr/sr_pilot.py`, B/16, all
+6,288 training images):
+
+- **(ii) remove compression only**: super-resolve, then shrink back to 64×64 so invented detail is
+  averaged away, then the usual bicubic resize;
+- **(iii) remove compression and invent detail**: keep the 256×256 output.
+
+![Super-resolution variants](figs/fig11_sr_variants.png)
+
+> **Figure 11** Bicubic, and three Swin2SR variants. The JPEG-artifact model erases fur texture and
+> turns a frog into a lizard beside a bird-shaped blob; the classical model sharpens the block
+> artifacts with the signal; the real-world model, used for the pilot, is cleanest.
+
+| B/16, four held-out sets | Zero-shot seen subclass | Zero-shot novel subclass | Pipeline estimated subclass accuracy | Paired against (i) |
+| --- | ---: | ---: | ---: | --- |
+| **(i) original, bicubic** | **56.1%** | **85.1%** | **79.15%** | |
+| (ii) compression removed | 53.0% | 77.7% | 77.66% | −1.49, 2 / 12 |
+| (iii) removed + detail invented | 47.8% | 67.4% | 77.27% | −1.88, 3 / 12 |
+
+Both hurt, monotonically: the more the input is restored, the worse every metric gets, closed-set
+accuracy included (93.78% → 92.81% → 92.45%). The restoration models are trained on real photographs
+with synthetic degradations; on these generated images they smooth away exactly the fine texture —
+fur, scales, plumage — that separates neighbouring classes, and the detail they add is not the
+detail that was lost. CLIP, trained on web images full of compressed thumbnails, copes with JPEG
+blocks better than with restoration artefacts. Not pursued on H/14. *General* result: for
+recognition, faithful-but-blurry beats restored.

@@ -248,7 +248,7 @@ but 100 per held-out one); on test the signal separates at least as well (median
 species ImageNet lacks — now rejected. The general idea is category discovery on an unlabeled
 batch; its strength here relies on bulk generation from one prompt.
 
-### 2.17 Super-resolution / compression — *in progress*
+### 2.17 Super-resolution / compression — *General, negative*
 
 **Saw.** The images are 64×64 JPEG at quality ~75, upscaled 3.5× for CLIP.
 
@@ -256,6 +256,10 @@ batch; its strength here relies on bulk generation from one prompt.
 blocky, blurred inputs). Visual check: a JPEG-artifact model erased fur texture and even turned a
 frog into a lizard; a plain SR model sharpened the block artifacts; a real-world model was cleanest.
 A pilot separates "remove compression only" from "remove compression and invent detail" on B/16.
+
+**Result.** Both hurt, monotonically: −1.49 (2/12) and −1.88 (3/12), with closed-set accuracy
+falling too. Restoration smooths away the fine texture that separates neighbouring classes;
+faithful-but-blurry beats restored. Not pursued on H/14.
 
 ---
 
@@ -300,7 +304,7 @@ seed.
 | Adaptation: train prototypes only | Done (the whole study) |
 | CLIP-Adapter | Not done |
 | LoRA | Cut |
-| Multi-crop | Not done; replaced by the super-resolution pilot as the input-side study |
+| Multi-crop | Not done; replaced by the input-side study (super-resolution and compression removal, both negative) |
 | Not in the proposal | Transductive matching, `kshift`, leaderboard prior inversion, open-vocabulary pipeline, ViT-H/14, kNN and crowd evidence |
 
 ---
