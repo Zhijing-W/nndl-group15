@@ -1042,3 +1042,20 @@ fur, scales, plumage — that separates neighbouring classes, and the detail the
 detail that was lost. CLIP, trained on web images full of compressed thumbnails, copes with JPEG
 blocks better than with restoration artefacts. Not pursued on H/14. *General* result: for
 recognition, faithful-but-blurry beats restored.
+
+### Deciding by the group: label propagation over the batch (`--smooth`) — weak, not used
+
+A step beyond the crowd term: each image's novel log-odds move toward the mean of its k nearest
+neighbours within the batch being scored, twice, so a hesitant member of a tight group follows the
+group. On top of the crowd configuration, four held-out sets:
+
+| | Mean gain | Paired wins | Worst |
+| --- | ---: | ---: | ---: |
+| λ = 0.3, k = 10 | +0.49 | 9 / 12 | −0.60 |
+| λ = 0.5, k = 5 | +0.50 | 9 / 12 | −0.73 |
+| λ = 0.5, k = 10 | −0.01 | 7 / 12 | −1.37 |
+
+Half a point on average, but losing a quarter of the paired runs. The crowd term already uses most
+of what the batch structure offers. (Validation also understates it somewhat: a half-split holds
+only about six images per known class, so a known image's neighbours often belong to another
+class.) Recorded, not used.

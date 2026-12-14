@@ -269,6 +269,14 @@ class SubVocab:
     knn: float = 0.0       # weight on image-to-image evidence from the training set (0 = off)
     super_of: np.ndarray | None = None  # superclass of each bank row, when the bank goes beyond ImageNet
     crowd: float = 0.0     # weight on transductive evidence from the unlabeled pool (0 = off)
+    smooth: float = 0.0    # label propagation of novel log-odds over the batch's kNN graph (0 = off)
+    smooth_k: int = 10
+    smooth_iter: int = 2
+    w22: float = 0.0       # weight on the ImageNet-22k classifier's novel-subclass log-odds
+    aux_train: np.ndarray | None = None  # (n_train, 92) 22k mass summaries, see extract_in22k.py
+    aux_test: np.ndarray | None = None
+    img_train: np.ndarray | None = None  # image-to-image features for kNN / crowd, if not the CLIP ones
+    img_test: np.ndarray | None = None
 
 
 def knn_closeness(F, ref, ref_sup, sup, k=5):
@@ -279,6 +287,16 @@ def knn_closeness(F, ref, ref_sup, sup, k=5):
     image evidence, independent of the two image-to-text scores it is blended with."""
     S = F @ ref[ref_sup == sup].T
     return np.sort(S, 1)[:, -k:].mean(1)
+
+
+def side_inputs(sv, train, val, score):
+    """Rows of the auxiliary arrays that line up with a validation call of vocab_leaves."""
+    out = {}
+    if sv.aux_train is not None:
+        out["aux"] = sv.aux_train[val][score]
+    if sv.img_train is not None:
+        out["img"] = (sv.img_train[val][score], sv.img_train[train], sv.img_train[val])
+    return out
 
 
 def crowd_closeness(F, pool, k=5, chunk=2048):
@@ -295,7 +313,17 @@ def crowd_closeness(F, pool, k=5, chunk=2048):
     return out
 
 
-def vocab_leaves(leaves, F, sv, known, parent, ref=None, ref_sup=None, pool=None):
+def batch_neighbours(F, k, chunk=2048):
+    """Indices of each image's k nearest OTHER images within the same batch."""
+    out = np.empty((len(F), k), dtype=np.int64)
+    for i in range(0, len(F), chunk):
+        S = F[i:i + chunk] @ F.T
+        S[np.arange(len(S)), np.arange(i, i + len(S))] = -1.0
+        out[i:i + chunk] = np.argpartition(S, -k, axis=1)[:, -k:]
+    return out
+
+
+def vocab_leaves(leaves, F, sv, known, parent, ref=None, ref_sup=None, pool=None, aux=None, img=None):
     """Replace each superclass node's novel mass with the vocabulary's.
 
     Inside superclass s the 1000-way softmax splits s's ImageNet range into the subclasses we know
@@ -316,6 +344,7 @@ def vocab_leaves(leaves, F, sv, known, parent, ref=None, ref_sup=None, pool=None
     ours[sv.sub2inet[np.asarray(known)]] = True
     out = leaves.copy()
     crowd = None
+    nbrs = None
     for sup in range(N_SUPER):
         rng = sup_of == sup
         own, nb = q[:, rng & ours].sum(1), q[:, rng & ~ours].sum(1)
@@ -327,15 +356,36 @@ def vocab_leaves(leaves, F, sv, known, parent, ref=None, ref_sup=None, pool=None
             t = np.clip(1 - k.sum(1), 1e-6, 1 - 1e-6)
             vv = np.clip(v, 1e-6, 1 - 1e-6)
             lo = sv.weight * np.log(vv / (1 - vv)) + (1 - sv.weight) * np.log(t / (1 - t))
+            if sv.w22 and aux is not None:
+                # An ImageNet-22k classifier has image-trained boundaries for thousands of species we
+                # lack, so its share of superclass mass on them is a novelty score built from images,
+                # where the WordNet name extension had only names.
+                in_s = (parent == sup)
+                kn = np.zeros(N_SUB, dtype=bool)
+                kn[np.asarray(known)] = True
+                own22 = aux[:, :N_SUB][:, in_s & kn].sum(1)
+                nb22 = aux[:, N_SUB + sup] + aux[:, :N_SUB][:, in_s & ~kn].sum(1)
+                v22 = np.clip(nb22 / np.clip(own22 + nb22, 1e-12, None), 1e-6, 1 - 1e-6)
+                lo = lo + sv.w22 * np.log(v22 / (1 - v22))
             if (sv.knn or sv.crowd) and ref is not None:
-                c = knn_closeness(F, ref, ref_sup, sup)
+                Fi, refi, pooli = img if img is not None else (F, ref, pool)
+                c = knn_closeness(Fi, refi, ref_sup, sup)
                 if sv.knn:
                     lo = lo - sv.knn * (c - c.mean()) / (c.std() + 1e-9)   # closer to training = less novel
                 if sv.crowd and pool is not None:
                     if crowd is None:
-                        crowd = crowd_closeness(F, pool)
+                        crowd = crowd_closeness(Fi, pooli)
                     e = crowd - c   # how much tighter my crowd is than my link to the training set
                     lo = lo + sv.crowd * (e - e.mean()) / (e.std() + 1e-9)
+            if sv.smooth:
+                # Decide by the group, not the image alone: each image's novel log-odds move toward
+                # those of its nearest neighbours in the batch being scored. Images of one class
+                # were generated from one prompt and sit together, so a hesitant Yorkshire terrier
+                # is pulled toward its eighty fellows rather than toward our silky terriers.
+                if nbrs is None:
+                    nbrs = batch_neighbours(F, sv.smooth_k)
+                for _ in range(sv.smooth_iter):
+                    lo = (1 - sv.smooth) * lo + sv.smooth * lo[nbrs].mean(1)
             v = 1 / (1 + np.exp(-lo))
         out[:, mask] = (1 - v)[:, None] * k / np.clip(k.sum(1, keepdims=True), 1e-12, None)
     return out
@@ -476,7 +526,7 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
             sub_prob = subclass_probabilities(heads, score, params)
             if sub_vocab is not None and not flat:
                 sub_prob = vocab_leaves(sub_prob, X[val][score], sub_vocab, np.unique(y_sub[train]), parent,
-                                        X[train], y_sup[train], X[val])
+                                        X[train], y_sup[train], X[val], **side_inputs(sub_vocab, train, val, score))
             fold_sub_prior = (targets[cal] == NOVEL_SUB).mean()
             for mode, (sup, sub) in predictions.items():
                 if mode == "rate_match":
@@ -558,7 +608,7 @@ def rate_sweep(seed, split, model, X, y_sup, y_sub, text, scale, parent, group_m
             sub_prob = subclass_probabilities(heads, score, params)
             if sub_vocab is not None and not flat:
                 sub_prob = vocab_leaves(sub_prob, X[val][score], sub_vocab, np.unique(y_sub[train]), parent,
-                                        X[train], y_sup[train], X[val])
+                                        X[train], y_sup[train], X[val], **side_inputs(sub_vocab, train, val, score))
             r = root_prob[score]
             d = match_rate(t, lambda x: (decode(*compose(r, sub_prob, parent, flat, 0.0, x),
                                                 parent)[1] == NOVEL_SUB).mean())
@@ -638,7 +688,10 @@ def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, 
         def leaves_of(sp_params):
             lv = subclass_probabilities(heads, ids, sp_params)
             if sub_vocab is not None and not flat:
-                lv = vocab_leaves(lv, Xte, sub_vocab, np.arange(N_SUB), parent, X, y_sup, Xte)
+                lv = vocab_leaves(lv, Xte, sub_vocab, np.arange(N_SUB), parent, X, y_sup, Xte,
+                                  aux=sub_vocab.aux_test,
+                                  img=None if sub_vocab.img_train is None else
+                                  (sub_vocab.img_test, sub_vocab.img_train, sub_vocab.img_test))
             return lv
         components = [(root.predict(ids, rp) if vocab_root is None else vocab_root,
                        leaves_of(sp[model][0]),
@@ -721,6 +774,13 @@ def main():
     parser.add_argument("--bank", default="imagenet_text.npy",
                         help="text-bank file inside the feature caches (imagenet_text_exact.npy for the generation prompt)")
     parser.add_argument("--root-bank", help="text-bank file for --vocab-root (default: --bank)")
+    parser.add_argument("--aux-feats", help="cache from extract_in22k.py (22k mass summaries and features)")
+    parser.add_argument("--w22", type=float, default=0.0, help="weight on the 22k novel-subclass log-odds")
+    parser.add_argument("--img-from-aux", action="store_true",
+                        help="use the --aux-feats image features for kNN and crowd instead of CLIP's")
+    parser.add_argument("--smooth", type=float, default=0.0,
+                        help="with --vocab-sub: propagate novel log-odds over the batch kNN graph")
+    parser.add_argument("--smooth-k", type=int, default=10)
     parser.add_argument("--crowd-weight", type=float, default=0.0,
                         help="with --vocab-sub: add transductive crowd-minus-training closeness")
     parser.add_argument("--knn-weight", type=float, default=0.0,
@@ -797,7 +857,21 @@ def main():
             bank, super_of = bank[keep], super_of[keep]
         sub_vocab = SubVocab(bank,
                              np.load(Path(args.feats) / "imagenet_sub_index.npy"), meta["logit_scale"],
-                             args.vocab_sub_weight, args.knn_weight, super_of, args.crowd_weight)
+                             args.vocab_sub_weight, args.knn_weight, super_of, args.crowd_weight,
+                             args.smooth, args.smooth_k)
+        if args.aux_feats:
+            A = Path(args.aux_feats)
+            sub_vocab.w22 = args.w22
+            sub_vocab.aux_train = np.load(A / "train_in22k.npy")
+            if (A / "test_in22k.npy").exists():
+                sub_vocab.aux_test = np.load(A / "test_in22k.npy")
+            if args.img_from_aux:
+                def unit(f):
+                    f = f.astype(np.float32).mean(1)
+                    return f / np.linalg.norm(f, axis=1, keepdims=True)
+                sub_vocab.img_train = unit(np.load(A / "train_feats.npy"))
+                if (A / "test_feats.npy").exists():
+                    sub_vocab.img_test = unit(np.load(A / "test_feats.npy"))
     y_sup, y_sub = (train[k].to_numpy() for k in ("superclass_index", "subclass_index"))
     text, scale = (t_sup, t_sub), meta["logit_scale"]
     priors = {"sup": args.sup_prior, "sub": args.sub_prior}

@@ -248,6 +248,12 @@ but 100 per held-out one); on test the signal separates at least as well (median
 species ImageNet lacks — now rejected. The general idea is category discovery on an unlabeled
 batch; its strength here relies on bulk generation from one prompt.
 
+### 2.16b Group-level decisions (label propagation) — *benchmark-amplified, weak*
+
+**Tried.** Move each image's novel log-odds toward its batch neighbours' (a soft version of
+deciding per cluster). **Result.** +0.5 on average but 9/12 with worst −0.6 to −0.7; the crowd term
+already captures most of the batch structure. Not used.
+
 ### 2.17 Super-resolution / compression — *General, negative*
 
 **Saw.** The images are 64×64 JPEG at quality ~75, upscaled 3.5× for CLIP.
