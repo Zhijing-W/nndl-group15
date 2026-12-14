@@ -1059,3 +1059,46 @@ Half a point on average, but losing a quarter of the paired runs. The crowd term
 of what the batch structure offers. (Validation also understates it somewhat: a half-split holds
 only about six images per known class, so a known image's neighbours often belong to another
 class.) Recorded, not used.
+
+## 17. ImageNet-22k supervision: images help, the classifier head does not
+
+The pattern so far — names fail at separating near-twins (WordNet extension −3.09), image-to-image
+evidence succeeds (kNN +0.73, crowd +1.97) — but the image-to-image terms used CLIP features, which
+are trained to match images to text, not to tell two images apart. An ImageNet-22k supervised
+ConvNeXt-Large (`extract_in22k.py`, `convnext_large.fb_in22k`) supplies two things from one pass:
+pooled features, and a 21,841-way classifier with image-trained boundaries for thousands of species
+we lack.
+
+**A grouping pitfall, caught.** ImageNet-22k classes overlap hierarchically — "dog", "terrier" and
+"bird of prey" are classes too. Counting mass on an ancestor of one of our subclasses as a
+neighbour turned every confident terrier into evidence of novelty (mass on our 87 classes had a
+median of only 0.153). Corrected: ancestors of our classes (81) are set aside, descendants (44)
+count as ours, and only the remaining 760 bird, 151 dog and 295 reptile/amphibian classes are
+neighbours. Median mass on ours rose to 0.253.
+
+| H/14 M2 + blend + exact bank + kNN + crowd, four held-out sets | Estimated subclass accuracy | Paired |
+| --- | ---: | --- |
+| kNN and crowd on H/14 features | 91.75% | |
+| **kNN and crowd on ConvNeXt-22k features** | **92.64%** | **+0.88, 12 / 12, worst +0.09** |
+| + 22k classifier novelty, weight 0.5 | 91.80% | −0.83, 0 / 12 |
+| + 22k classifier novelty, weight 1 | 90.64% | −2.00, 0 / 12 |
+
+The features help on every run; the classifier head hurts on every run. Its novelty score alone
+ranks at AUROC 0.880, no better than the CLIP vocabulary, because at 64×64 it spreads mass across
+the many 22k species that are themselves near-twins — boundaries learned on sharp photographs do not
+hold on small generated images. Same lesson as the WordNet extension, in milder form.
+
+### Attempt 4 candidate
+
+`runs/attempt4_final/test_pred_m2_rate_match.csv`: H/14 vocabulary root; H/14 M2 tree with the
+tree/vocabulary blend and the generation-prompt bank; kNN (2) and crowd (3) on ConvNeXt-22k
+features; decoded rates 28.27% / 80.01%. Against attempt 3 it moves 240 + 241 subclass labels and no
+superclass label.
+
+![ConvNeXt against H/14 image evidence](figs/fig12_convnext_swaps.png)
+
+> **Figure 12** Labels that change when kNN and crowd use ConvNeXt-22k instead of H/14 features.
+> Bottom, newly rejected: bearded dragons, leopard geckos and emperor penguins previously named
+> as our classes, one rooster wrongly. Top, newly accepted: Airedale, Lakeland, wheaten terriers and
+> a miniature schnauzer correctly; a gull, a tortoise and two toads wrongly. Roughly 60–65% right on
+> each side.

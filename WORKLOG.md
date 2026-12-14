@@ -17,7 +17,7 @@ Last updated 2026-12-13, after leaderboard attempt 3 and before attempt 4.
 | Attempt 1 | 88.10 / 86.55 | B/32, M3 WordNet tree, fitted novel logits, mean-matched calibration | General |
 | Attempt 2 | 87.60 / 85.57 | same model, decoded novel rate set to the measured prior | General (control) |
 | Attempt 3 | **99.60** / 88.86 | ViT-H/14, open-vocabulary root over ImageNet animal classes, M2 tree, tree+vocabulary novelty | Mostly general, two benchmark-specific parts |
-| Attempt 4 (candidate) | — | + kNN to training images, + generation-prompt text bank, + transductive crowd signal | Mixed |
+| Attempt 4 (candidate) | — | + kNN and crowd evidence on ConvNeXt-22k features, + generation-prompt text bank | Mixed |
 
 **Tags.** *General*: would carry over to another open-set, label-hierarchy problem. *Benchmark-
 specific*: works because of how this dataset was built (classes taken from ImageNet, every image
@@ -254,6 +254,18 @@ batch; its strength here relies on bulk generation from one prompt.
 deciding per cluster). **Result.** +0.5 on average but 9/12 with worst −0.6 to −0.7; the crowd term
 already captures most of the batch structure. Not used.
 
+### 2.16c Image features built for telling images apart — *General*
+
+**Saw.** Names fail at near-twins, image-to-image evidence succeeds, but our image-to-image terms
+used CLIP features, trained to match images with text.
+
+**Tried.** An ImageNet-22k supervised ConvNeXt-Large: its features for kNN and crowd, and its
+21,841-way classifier as an image-based extended vocabulary. First attempt counted ancestor classes
+("terrier", "dog") as neighbours; caught by the low mass on our classes and fixed.
+
+**Result.** Features: +0.88, 12/12. Classifier head: −0.83 and −2.00, 0/12 — at 64×64 it spreads
+mass across 22k near-twins. Keep the features, drop the head.
+
 ### 2.17 Super-resolution / compression — *General, negative*
 
 **Saw.** The images are 64×64 JPEG at quality ~75, upscaled 3.5× for CLIP.
@@ -322,6 +334,6 @@ seed.
 | 1 | `runs/submitted/test_pred_m3_mean_match.csv` | 88.10 / 92.84 / 76.08 | 86.55 / 59.07 / 93.97 |
 | 2 | `runs/hierarchy/test_pred_m3_rate_match.csv` (then) | 87.60 / 91.25 / 78.35 | 85.57 / 64.70 / 91.21 |
 | 3 | `runs/attempt3_h14/test_pred_m2_rate_match.csv` | 99.60 / 99.60 / 99.59 | 88.86 / 70.34 / 93.85 |
-| 4 | candidate: `runs/attempt4_crowd_h14/test_pred_m2_rate_match.csv` | — | — |
+| 4 | candidate: `runs/attempt4_final/test_pred_m2_rate_match.csv` | — | — |
 
 Leaderboard closes December 18. Team name `Group 15`.
