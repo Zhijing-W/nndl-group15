@@ -268,6 +268,7 @@ class SubVocab:
     weight: float = 1.0    # 1 = vocabulary alone; 0.5 = average the two log-odds
     knn: float = 0.0       # weight on image-to-image evidence from the training set (0 = off)
     super_of: np.ndarray | None = None  # superclass of each bank row, when the bank goes beyond ImageNet
+    crowd: float = 0.0     # weight on transductive evidence from the unlabeled pool (0 = off)
 
 
 def knn_closeness(F, ref, ref_sup, sup, k=5):
@@ -280,7 +281,21 @@ def knn_closeness(F, ref, ref_sup, sup, k=5):
     return np.sort(S, 1)[:, -k:].mean(1)
 
 
-def vocab_leaves(leaves, F, sv, known, parent, ref=None, ref_sup=None):
+def crowd_closeness(F, pool, k=5, chunk=2048):
+    """Mean similarity to the k nearest OTHER images of the unlabeled pool being scored.
+
+    Transductive and benchmark-specific in its strength: every class here was generated in bulk
+    from one prompt, so a novel breed forms its own tight crowd in the test set with no training
+    image inside it, while a known image's crowd is as close as its training images are."""
+    out = np.empty(len(F))
+    for i in range(0, len(F), chunk):
+        S = F[i:i + chunk] @ pool.T
+        S[S > 0.99999] = -1.0  # the image itself
+        out[i:i + chunk] = np.partition(S, -k, axis=1)[:, -k:].mean(1)
+    return out
+
+
+def vocab_leaves(leaves, F, sv, known, parent, ref=None, ref_sup=None, pool=None):
     """Replace each superclass node's novel mass with the vocabulary's.
 
     Inside superclass s the 1000-way softmax splits s's ImageNet range into the subclasses we know
@@ -300,6 +315,7 @@ def vocab_leaves(leaves, F, sv, known, parent, ref=None, ref_sup=None):
     ours = np.zeros(len(bank), dtype=bool)
     ours[sv.sub2inet[np.asarray(known)]] = True
     out = leaves.copy()
+    crowd = None
     for sup in range(N_SUPER):
         rng = sup_of == sup
         own, nb = q[:, rng & ours].sum(1), q[:, rng & ~ours].sum(1)
@@ -311,9 +327,15 @@ def vocab_leaves(leaves, F, sv, known, parent, ref=None, ref_sup=None):
             t = np.clip(1 - k.sum(1), 1e-6, 1 - 1e-6)
             vv = np.clip(v, 1e-6, 1 - 1e-6)
             lo = sv.weight * np.log(vv / (1 - vv)) + (1 - sv.weight) * np.log(t / (1 - t))
-            if sv.knn and ref is not None:
+            if (sv.knn or sv.crowd) and ref is not None:
                 c = knn_closeness(F, ref, ref_sup, sup)
-                lo = lo - sv.knn * (c - c.mean()) / (c.std() + 1e-9)   # closer to training = less novel
+                if sv.knn:
+                    lo = lo - sv.knn * (c - c.mean()) / (c.std() + 1e-9)   # closer to training = less novel
+                if sv.crowd and pool is not None:
+                    if crowd is None:
+                        crowd = crowd_closeness(F, pool)
+                    e = crowd - c   # how much tighter my crowd is than my link to the training set
+                    lo = lo + sv.crowd * (e - e.mean()) / (e.std() + 1e-9)
             v = 1 / (1 + np.exp(-lo))
         out[:, mask] = (1 - v)[:, None] * k / np.clip(k.sum(1, keepdims=True), 1e-12, None)
     return out
@@ -454,7 +476,7 @@ def validate_seed(seed, split, models, X, y_sup, y_sub, text, scale, parent, gro
             sub_prob = subclass_probabilities(heads, score, params)
             if sub_vocab is not None and not flat:
                 sub_prob = vocab_leaves(sub_prob, X[val][score], sub_vocab, np.unique(y_sub[train]), parent,
-                                        X[train], y_sup[train])
+                                        X[train], y_sup[train], X[val])
             fold_sub_prior = (targets[cal] == NOVEL_SUB).mean()
             for mode, (sup, sub) in predictions.items():
                 if mode == "rate_match":
@@ -536,7 +558,7 @@ def rate_sweep(seed, split, model, X, y_sup, y_sub, text, scale, parent, group_m
             sub_prob = subclass_probabilities(heads, score, params)
             if sub_vocab is not None and not flat:
                 sub_prob = vocab_leaves(sub_prob, X[val][score], sub_vocab, np.unique(y_sub[train]), parent,
-                                        X[train], y_sup[train])
+                                        X[train], y_sup[train], X[val])
             r = root_prob[score]
             d = match_rate(t, lambda x: (decode(*compose(r, sub_prob, parent, flat, 0.0, x),
                                                 parent)[1] == NOVEL_SUB).mean())
@@ -616,7 +638,7 @@ def predict_test(out, models, X, Xte, y_sup, y_sub, text, scale, names, parent, 
         def leaves_of(sp_params):
             lv = subclass_probabilities(heads, ids, sp_params)
             if sub_vocab is not None and not flat:
-                lv = vocab_leaves(lv, Xte, sub_vocab, np.arange(N_SUB), parent, X, y_sup)
+                lv = vocab_leaves(lv, Xte, sub_vocab, np.arange(N_SUB), parent, X, y_sup, Xte)
             return lv
         components = [(root.predict(ids, rp) if vocab_root is None else vocab_root,
                        leaves_of(sp[model][0]),
@@ -699,6 +721,8 @@ def main():
     parser.add_argument("--bank", default="imagenet_text.npy",
                         help="text-bank file inside the feature caches (imagenet_text_exact.npy for the generation prompt)")
     parser.add_argument("--root-bank", help="text-bank file for --vocab-root (default: --bank)")
+    parser.add_argument("--crowd-weight", type=float, default=0.0,
+                        help="with --vocab-sub: add transductive crowd-minus-training closeness")
     parser.add_argument("--knn-weight", type=float, default=0.0,
                         help="with --vocab-sub: add standardized closeness to the training images")
     parser.add_argument("--vocab-sub", action="store_true",
@@ -773,7 +797,7 @@ def main():
             bank, super_of = bank[keep], super_of[keep]
         sub_vocab = SubVocab(bank,
                              np.load(Path(args.feats) / "imagenet_sub_index.npy"), meta["logit_scale"],
-                             args.vocab_sub_weight, args.knn_weight, super_of)
+                             args.vocab_sub_weight, args.knn_weight, super_of, args.crowd_weight)
     y_sup, y_sub = (train[k].to_numpy() for k in ("superclass_index", "subclass_index"))
     text, scale = (t_sup, t_sub), meta["logit_scale"]
     priors = {"sup": args.sup_prior, "sub": args.sub_prior}

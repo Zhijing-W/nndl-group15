@@ -976,3 +976,37 @@ roosters by "cock of the rock", an anole by "fringe-toed lizard" — and the res
 can separate at 64×64 (emperor and king penguin, purple and house finch). WordNet lists species by
 taxonomy; without training images of them, many are only names to the model, and names cannot
 separate twins. Not used.
+
+### Transductive crowd evidence (`--crowd-weight`)
+
+Every class here was generated in bulk from one prompt, so a novel breed forms its own tight crowd
+among the unlabeled test images, with no training image inside it, while a known image's crowd is
+about as close as its training images. The novel log-odds gain the standardized difference between
+an image's closeness to its five nearest *other* pool images and to its five nearest training
+images of the same superclass.
+
+| H/14 M2 + blend + kNN + exact bank, four held-out sets | Estimated subclass accuracy | Paired |
+| --- | ---: | --- |
+| crowd weight 0 | 89.79% | |
+| 1 | 90.69% | +0.91, 12 / 12 |
+| 2 | 91.29% | +1.50, 12 / 12 |
+| **3** | **91.75%** | +1.97, 12 / 12 |
+| 5 | 92.39% | +2.60, 12 / 12 |
+
+The offline gain is inflated: validation holds a median 13 images per known class but 100 per
+held-out one, so held-out images find crowds more easily. On the test set the signal separates at
+least as well — median crowd-minus-training gap +0.002 for images accepted as known against +0.102
+for those rejected (validation: −0.012 against +0.053) — but at weight 3 it changes only 62
+acceptances and 62 rejections against the attempt-4 candidate. Weight 3 rather than 5 is chosen
+deliberately because of the inflation.
+
+![Swaps from the crowd signal](figs/fig10_crowd_swaps.png)
+
+> **Figure 10** Bottom: newly rejected — mostly bearded dragons and leopard geckos, species
+> ImageNet lacks that had been named frilled lizard and banded gecko; one rooster wrongly
+> rejected. Top: newly accepted — turtles, crocodilians and anoles among our classes, and one gull
+> wrongly accepted as albatross. What the WordNet extension tried to do with names, the crowd does
+> with images.
+
+Candidate for the next submission: `runs/attempt4_crowd_h14/test_pred_m2_rate_match.csv` (kNN,
+generation-prompt bank and crowd on top of attempt 3, same decoded rates 28.27% / 80.01%).

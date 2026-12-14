@@ -16,3 +16,5 @@ runs/**/*.npy
 
 .DS_Store
 feats_h14/
+feats_b16_sr64/
+feats_b16_sr256/
